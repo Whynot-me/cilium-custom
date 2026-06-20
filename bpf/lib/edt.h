@@ -62,12 +62,6 @@ edt_sched_departure(struct __ctx_buff *ctx, __be16 proto)
 	if (!info)
 		return CTX_ACT_OK;
 
-	/* Account for the bytes leaving this aggregate so the node bandwidth
-	 * controller can observe the actual send rate. Counted for every
-	 * forwarded packet regardless of whether pacing applies below.
-	 */
-	__sync_fetch_and_add(&info->sent_bytes, (__u64)ctx_wire_len(ctx));
-
 	/* eff_bps is the dynamic ceiling written back by the controller. When
 	 * it is zero the entry is not managed by the controller, so fall back
 	 * to the static limit bps, preserving the original behaviour.
@@ -84,7 +78,7 @@ edt_sched_departure(struct __ctx_buff *ctx, __be16 proto)
 	t_next = READ_ONCE(info->t_last) + delay;
 	if (t_next <= t) {
 		WRITE_ONCE(info->t_last, t);
-		return CTX_ACT_OK;
+		goto out;
 	}
 	/* FQ implements a drop horizon, see also 39d010504e6b ("net_sched:
 	 * sch_fq: add horizon attribute"). However, we explicitly need the
@@ -96,6 +90,11 @@ edt_sched_departure(struct __ctx_buff *ctx, __be16 proto)
 	WRITE_ONCE(info->t_last, t_next);
 	ctx->tstamp = t_next;
 out:
+	/* Account for the bytes leaving this aggregate so the node bandwidth
+	 * controller can observe the actual send rate. Reached only on the
+	 * forwarding paths; packets dropped by the horizon above are excluded.
+	 */
+	__sync_fetch_and_add(&info->sent_bytes, (__u64)ctx_wire_len(ctx));
 	/* TODO: Hack to avoid defaulting prio 0 when user doesn't specify anything.
 	 * Priority set by user will always be 1 greater than what scheduler expects.
 	 */

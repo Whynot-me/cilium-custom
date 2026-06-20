@@ -67,8 +67,8 @@ static __always_inline void put_throttle(__u64 id, __u64 bps, __u64 eff_bps)
 	map_update_elem(&THROTTLE_MAP, &k, &v, BPF_ANY);
 }
 
-CHECK("tc", "edt_eff_bps_precedence")
-int test_eff_bps_precedence(struct __ctx_buff *ctx)
+CHECK("tc", "edt_eff_bps_used_when_set")
+int test_eff_bps_used_when_set(struct __ctx_buff *ctx)
 {
 	test_init();
 
@@ -103,19 +103,30 @@ int test_eff_bps_precedence(struct __ctx_buff *ctx)
 		assert(edt_sched_departure(ctx, bpf_htons(ETH_P_IP)) == CTX_ACT_OK);
 		info = map_lookup_elem(&THROTTLE_MAP, &k);
 		assert(info);
-		/* Advance must be >= 1ms, i.e. eff_bps pacing, not bps. */
-		assert(info->t_last >= first_t_last + 1000000ULL);
+		/* delay = wire_len * 1e9 / 125000 ~= 12ms for a ~1500B frame.
+		 * Require >= 10ms so the high static bps (~1.5us) cannot satisfy
+		 * it: this proves eff_bps, not bps, drove the pacing.
+		 */
+		assert(info->t_last >= first_t_last + 10000000ULL);
 	});
 
-	TEST("eff_bps zero falls back to bps", {
+	test_finish();
+}
+
+CHECK("tc", "edt_bps_fallback")
+int test_bps_fallback(struct __ctx_buff *ctx)
+{
+	test_init();
+
+	TEST("eff_bps and bps fallback pace identically", {
 		struct edt_id k = { .id = 2 };
 		struct edt_info *info1;
 		struct edt_info *info2;
 		__u64 t_last_eff;
 		__u64 t_last_bps;
 
-		/* Entry A: eff_bps set. Entry B: only bps, same rate value.
-		 * Both must produce the same departure time, proving the
+		/* Entry A: only eff_bps set. Entry B: only bps, same rate value.
+		 * Both must produce the same departure time, proving the bps
 		 * fallback path matches the eff_bps path bit for bit.
 		 */
 		mock_ktime_now = KTIME_FIXED_NS;
@@ -139,20 +150,81 @@ int test_eff_bps_precedence(struct __ctx_buff *ctx)
 		assert(t_last_eff == t_last_bps);
 	});
 
-	TEST("sent_bytes accumulates", {
+	test_finish();
+}
+
+CHECK("tc", "edt_sent_bytes_accumulates")
+int test_sent_bytes_accumulates(struct __ctx_buff *ctx)
+{
+	test_init();
+
+	TEST("sent_bytes accumulates by wire length on forward", {
 		struct edt_id k = { .id = 3 };
 		struct edt_info *info;
+		__u64 after_one;
+		__u64 after_two;
 
-		mock_ktime_now = KTIME_FIXED_NS;
-		put_throttle(3, 0, 125000ULL);
+		/* rate==0 (eff_bps==0 && bps==0): unmanaged, packet forwarded
+		 * unshaped, so each packet still counts exactly once.
+		 */
+		put_throttle(3, 0, 0);
 		build_pkt(ctx, 3);
 		ctx->tstamp = 0;
 		assert(edt_sched_departure(ctx, bpf_htons(ETH_P_IP)) == CTX_ACT_OK);
-
 		info = map_lookup_elem(&THROTTLE_MAP, &k);
 		assert(info);
-		/* At least one full packet's wire length must be counted. */
-		assert(info->sent_bytes > 0);
+		after_one = info->sent_bytes;
+		assert(after_one > 0);
+
+		build_pkt(ctx, 3);
+		ctx->tstamp = 0;
+		assert(edt_sched_departure(ctx, bpf_htons(ETH_P_IP)) == CTX_ACT_OK);
+		info = map_lookup_elem(&THROTTLE_MAP, &k);
+		assert(info);
+		after_two = info->sent_bytes;
+		/* Exactly one packet's worth added per forwarded packet. */
+		assert(after_two == after_one * 2);
+	});
+
+	test_finish();
+}
+
+CHECK("tc", "edt_drop_not_counted")
+int test_drop_not_counted(struct __ctx_buff *ctx)
+{
+	test_init();
+
+	TEST("dropped packet does not count sent_bytes", {
+		struct edt_id k = { .id = 4 };
+		struct edt_info *info;
+		__u64 counted;
+
+		/* First packet primes t_last to now via the early branch
+		 * (t_next <= now), so it is forwarded and counted. Then shrink
+		 * the horizon so the next packet's stacked delay is dropped.
+		 */
+		mock_ktime_now = KTIME_FIXED_NS;
+		put_throttle(4, 0, 10000ULL); /* eff_bps 10000 B/s */
+		build_pkt(ctx, 4);
+		ctx->tstamp = KTIME_FIXED_NS;
+		assert(edt_sched_departure(ctx, bpf_htons(ETH_P_IP)) == CTX_ACT_OK);
+		info = map_lookup_elem(&THROTTLE_MAP, &k);
+		assert(info);
+		assert(info->t_last == KTIME_FIXED_NS); /* early branch primed t_last */
+		counted = info->sent_bytes;
+		assert(counted > 0);
+
+		/* Tighten the horizon to 1us. The next packet's delay (>=100us
+		 * for a ~1500B frame at 10000 B/s) exceeds it -> CTX_ACT_DROP.
+		 */
+		info->t_horizon_drop = 1000ULL;
+		build_pkt(ctx, 4);
+		ctx->tstamp = KTIME_FIXED_NS;
+		assert(edt_sched_departure(ctx, bpf_htons(ETH_P_IP)) == CTX_ACT_DROP);
+		info = map_lookup_elem(&THROTTLE_MAP, &k);
+		assert(info);
+		/* The dropped packet must not have been counted. */
+		assert(info->sent_bytes == counted);
 	});
 
 	test_finish();
