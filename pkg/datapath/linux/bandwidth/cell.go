@@ -34,6 +34,7 @@ var Cell = cell.Module(
 		tables.NewBandwidthQDiscTable, // RWTable[*BandwidthQDisc]
 	),
 	cell.Invoke(registerReconciler),
+	cell.Invoke(registerController),
 )
 
 type registerParams struct {

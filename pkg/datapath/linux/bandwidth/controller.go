@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Authors of Cilium
+
+//go:build linux
+
+package bandwidth
+
+import (
+	"context"
+	"log/slog"
+
+	"github.com/cilium/hive/cell"
+	"github.com/cilium/hive/job"
+	"github.com/cilium/statedb"
+	"github.com/cilium/statedb/reconciler"
+
+	"github.com/cilium/cilium/pkg/bpf"
+	"github.com/cilium/cilium/pkg/datapath/tables"
+	"github.com/cilium/cilium/pkg/datapath/types"
+	"github.com/cilium/cilium/pkg/logging/logfields"
+	"github.com/cilium/cilium/pkg/maps/bwmap"
+	"github.com/cilium/cilium/pkg/time"
+)
+
+// controllerParams 是节点带宽控制器周期循环的依赖。
+type controllerParams struct {
+	cell.In
+
+	Log       *slog.Logger
+	Config    types.BandwidthConfig
+	DB        *statedb.DB
+	EdtTable  statedb.RWTable[bwmap.Edt]
+	Devices   statedb.Table[*tables.Device]
+	Jobs      job.Group
+}
+
+// bandwidthController 在每个控制周期观测每 pod 实际速率、计算 eff_bps、
+// 写回 Table[Edt]（由现有 reconciler 同步到 cilium_throttle map）。
+type bandwidthController struct {
+	p    controllerParams
+	rc   *rateController
+	read linkSpeedReader
+}
+
+// registerController 注册周期控制器。仅在带宽管理与 request 特性都开启时生效。
+func registerController(p controllerParams) error {
+	if !p.Config.EnableBandwidthManager || !p.Config.EnableBandwidthRequest {
+		return nil
+	}
+	if err := p.Config.Validate(); err != nil {
+		return err
+	}
+
+	c := &bandwidthController{
+		p:    p,
+		rc:   newRateController(),
+		read: sysfsLinkSpeedMbps,
+	}
+
+	period := time.Duration(p.Config.BandwidthControlPeriodMS) * time.Millisecond
+	p.Jobs.Add(job.Timer("bandwidth-request-controller", c.reconcileCycle, period))
+	return nil
+}
+
+// reconcileCycle 是一个控制周期的实时部分：探测 C、从 BPF map 读观测、读 Edt
+// 表的 request/limit、跑算法、把 eff_bps 写回 Edt 表。
+func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
+	// 1. 探测节点可分配带宽 C。失败则本周期跳过（保持纯 limit 行为）。
+	devs := c.selectedDeviceNames()
+	capacity, err := computeNodeCapacity(devs, c.p.Config.NodeBandwidthFraction, c.read)
+	if err != nil {
+		c.p.Log.Warn("无法探测节点链路速率，本周期跳过动态带宽分配，保持纯 limit 行为",
+			logfields.Error, err)
+		return nil
+	}
+
+	// 2. 从 cilium_throttle map 读取每个 entry 的观测值（sent_bytes/t_last/
+	//    eff_bps）。键是 EdtId(endpoint aggregate id)。
+	type obs struct {
+		sentBytes uint64
+		tLast     uint64
+		effBps    uint64
+	}
+	now := uint64(time.Now().UnixNano())
+	observed := make(map[uint16]obs)
+	tm := bwmap.ThrottleMap()
+	_ = tm.DumpWithCallback(func(k bpf.MapKey, v bpf.MapValue) {
+		id := k.(*bwmap.EdtId)
+		info := v.(*bwmap.EdtInfo)
+		var backlog uint64
+		if info.TimeLast > now {
+			backlog = info.TimeLast - now
+		}
+		observed[uint16(id.Id)] = obs{
+			sentBytes: info.SentBytes,
+			tLast:     backlog,
+			effBps:    info.EffBps,
+		}
+	})
+
+	// 3. 读 Edt 表拿到 request/limit，组装 cycle 输入。
+	txn := c.p.DB.ReadTxn()
+	var inputs []cycleInput
+	for e := range c.p.EdtTable.All(txn) {
+		o := observed[e.EndpointID]
+		inputs = append(inputs, cycleInput{
+			epID:       e.EndpointID,
+			request:    e.Request,
+			limit:      e.BytesPerSecond,
+			sentBytes:  o.sentBytes,
+			backlogNS:  o.tLast,
+			currentEff: o.effBps,
+		})
+	}
+	if len(inputs) == 0 {
+		return nil
+	}
+
+	// 4. 跑算法。
+	params := AllocParams{
+		Capacity:       capacity,
+		BestEffortPct:  uint64(c.p.Config.BestEffortFloorPct),
+		Alpha:          50,
+		AlphaUp:        100,
+		ReclaimCycles:  2,
+		SaturatedPct:   90,
+		BacklogThreshN: 1,
+	}
+	effs := c.rc.runCycle(inputs, params, c.p.Config.BandwidthControlPeriodMS)
+
+	// 5. 把新的 eff_bps 写回 Edt 表（reconciler 负责同步到 map）。
+	wtxn := c.p.DB.WriteTxn(c.p.EdtTable)
+	defer wtxn.Commit()
+	for epID, eff := range effs {
+		obj, _, found := c.p.EdtTable.Get(wtxn, bwmap.EdtIDIndex.Query(epID))
+		if !found {
+			continue
+		}
+		if obj.EffBps == eff {
+			continue // 无变化，避免无谓的 reconcile。
+		}
+		obj.EffBps = eff
+		obj.Status = reconciler.StatusPending()
+		if _, _, err := c.p.EdtTable.Insert(wtxn, obj); err != nil {
+			c.p.Log.Warn("写回 eff_bps 失败", logfields.Error, err, logfields.EndpointID, epID)
+		}
+	}
+	return nil
+}
+
+// selectedDeviceNames 返回被选作 egress 出口的设备名列表。
+func (c *bandwidthController) selectedDeviceNames() []string {
+	txn := c.p.DB.ReadTxn()
+	var names []string
+	for d := range c.p.Devices.All(txn) {
+		if d.Selected {
+			names = append(names, d.Name)
+		}
+	}
+	return names
+}
