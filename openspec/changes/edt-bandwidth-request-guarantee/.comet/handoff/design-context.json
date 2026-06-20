@@ -1,0 +1,14 @@
+{
+  "change": "edt-bandwidth-request-guarantee",
+  "phase": "design",
+  "mode": "compact",
+  "canonical_spec": "openspec",
+  "generated_by": "comet-handoff.sh",
+  "context_hash": "0ae2db504a8a9cbbe6fd781a06e7f733d2e0ceabd283ade879a78294eb72ab17",
+  "files": [
+    { "path": "openspec/changes/edt-bandwidth-request-guarantee/proposal.md", "sha256": "f3a684260e74d54c23564c7d0ab8e60d580632f6d823650ae9059360c8f21f2f" },
+    { "path": "openspec/changes/edt-bandwidth-request-guarantee/design.md", "sha256": "874ca4c834735d9d091cf9acd443449743ec520221756e529b09fff9f87fdb05" },
+    { "path": "openspec/changes/edt-bandwidth-request-guarantee/tasks.md", "sha256": "07263dab3ccd4a30afa6fee9c47e824db95c21fd4961937ed1b505f7ccfee66c" },
+    { "path": "openspec/changes/edt-bandwidth-request-guarantee/specs/egress-bandwidth-request/spec.md", "sha256": "bfc02f6a7861639e64609456dfdad74833c78ec09175f8938a4c09badf82b9d1" }
+  ]
+}
