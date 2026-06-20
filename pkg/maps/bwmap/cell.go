@@ -36,7 +36,7 @@ var Cell = cell.Module(
 
 func registerReconciler(cfg types.BandwidthConfig, m throttleMap, edts statedb.RWTable[Edt], params reconciler.Params) error {
 	if cfg.EnableBandwidthManager {
-		ops := bpf.NewMapOps[Edt](m.Map)
+		ops := newThrottleOps(m)
 		_, err := reconciler.Register(
 			params,
 			edts,

@@ -44,6 +44,20 @@ type Edt struct {
 
 	// Status is the BPF map reconciliation status of this throttle entry.
 	Status reconciler.Status
+
+	// tLast 与 sentBytes 是数据面拥有的字段（EDT 起整形时间戳、累计发送字节）。
+	// 控制面不产生它们；reconcile 写回时由 throttleOps 从 map 现值读出并回填，
+	// 以免全量覆盖把数据面正在维护的这两个字段清零。不导出，仅包内流转。
+	tLast     uint64
+	sentBytes uint64
+}
+
+// withDatapathFields 返回带上数据面拥有字段（t_last/sent_bytes）的副本，
+// 供 reconcile 写回时保留这两个字段。
+func (e Edt) withDatapathFields(tLast, sentBytes uint64) Edt {
+	e.tLast = tLast
+	e.sentBytes = sentBytes
+	return e
 }
 
 var EdtIDIndex = statedb.Index[Edt, uint16]{
@@ -89,11 +103,12 @@ func (e Edt) BinaryValue() encoding.BinaryMarshaler {
 func edtInfoFromEdt(e Edt) EdtInfo {
 	return EdtInfo{
 		Bps:             e.BytesPerSecond,
-		TimeLast:        0, // Used on the BPF-side
+		TimeLast:        e.tLast, // 数据面拥有，reconcile 时由 throttleOps 回填保留
 		TimeHorizonDrop: e.TimeHorizonDrop,
 		Prio:            e.Prio,
 		EffBps:          e.EffBps,
 		Request:         e.Request,
+		SentBytes:       e.sentBytes, // 数据面拥有，同上
 	}
 }
 

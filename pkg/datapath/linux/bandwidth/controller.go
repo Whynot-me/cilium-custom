@@ -13,6 +13,7 @@ import (
 	"github.com/cilium/hive/job"
 	"github.com/cilium/statedb"
 	"github.com/cilium/statedb/reconciler"
+	"golang.org/x/sys/unix"
 
 	"github.com/cilium/cilium/pkg/bpf"
 	"github.com/cilium/cilium/pkg/datapath/tables"
@@ -21,6 +22,19 @@ import (
 	"github.com/cilium/cilium/pkg/maps/bwmap"
 	"github.com/cilium/cilium/pkg/time"
 )
+
+// monotonicNowNS 返回 CLOCK_MONOTONIC 域的当前时间（纳秒）。必须与数据面
+// edt_sched_departure 使用的 ktime_get_ns（同为 monotonic-since-boot）同域，
+// 这样控制器算出的 backlog = t_last - now 才有意义。绝不能用
+// time.Now().UnixNano()（CLOCK_REALTIME），否则 backlog 恒为 0、需求主信号失效。
+func monotonicNowNS() uint64 {
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
+		return 0
+	}
+	return uint64(ts.Sec)*1_000_000_000 + uint64(ts.Nsec)
+}
+
 
 // controllerParams 是节点带宽控制器周期循环的依赖。
 type controllerParams struct {
@@ -81,10 +95,10 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 		tLast     uint64
 		effBps    uint64
 	}
-	now := uint64(time.Now().UnixNano())
+	now := monotonicNowNS()
 	observed := make(map[uint16]obs)
 	tm := bwmap.ThrottleMap()
-	_ = tm.DumpWithCallback(func(k bpf.MapKey, v bpf.MapValue) {
+	if err := tm.DumpWithCallback(func(k bpf.MapKey, v bpf.MapValue) {
 		id := k.(*bwmap.EdtId)
 		info := v.(*bwmap.EdtInfo)
 		var backlog uint64
@@ -96,7 +110,10 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 			tLast:     backlog,
 			effBps:    info.EffBps,
 		}
-	})
+	}); err != nil {
+		// dump 失败时 observed 为空，全部 pod 本周期退化为无观测；记录告警。
+		c.p.Log.Warn("读取 cilium_throttle map 失败，本周期观测缺失", logfields.Error, err)
+	}
 
 	// 3. 读 Edt 表拿到 request/limit，组装 cycle 输入。
 	txn := c.p.DB.ReadTxn()
@@ -149,8 +166,7 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 }
 
 // selectedDeviceNames 返回被选作 egress 出口的设备名列表。
-func (c *bandwidthController) selectedDeviceNames() []string {
-	txn := c.p.DB.ReadTxn()
+func (c *bandwidthController) selectedDeviceNames() []string {	txn := c.p.DB.ReadTxn()
 	var names []string
 	for d := range c.p.Devices.All(txn) {
 		if d.Selected {

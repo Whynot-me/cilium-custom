@@ -61,6 +61,20 @@ func (c *rateController) runCycle(inputs []cycleInput, p AllocParams, periodMS i
 	for i, in := range inputs {
 		out[in.epID] = effs[i]
 	}
+
+	// 清理已不存在的 endpoint 的跨周期状态，避免 prevBytes 随 endpoint churn
+	// 无限增长。本周期 inputs 即当前存活集合。
+	if len(c.prevBytes) > len(inputs) {
+		live := make(map[uint16]struct{}, len(inputs))
+		for _, in := range inputs {
+			live[in.epID] = struct{}{}
+		}
+		for ep := range c.prevBytes {
+			if _, ok := live[ep]; !ok {
+				delete(c.prevBytes, ep)
+			}
+		}
+	}
 	return out
 }
 
