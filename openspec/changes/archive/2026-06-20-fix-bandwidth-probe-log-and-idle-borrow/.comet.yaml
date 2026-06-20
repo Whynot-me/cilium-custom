@@ -1,0 +1,22 @@
+workflow: hotfix
+phase: archive
+context_compression: off
+build_mode: direct
+build_pause: null
+subagent_dispatch: null
+tdd_mode: direct
+review_mode: off
+isolation: branch
+verify_mode: light
+auto_transition: true
+base_ref: 5dce0ece76ad80a1a244b95d8004785740dd51a6
+design_doc: null
+plan: null
+verify_result: pass
+verification_report: docs/superpowers/reports/2026-06-20-fix-bandwidth-probe-log-and-idle-borrow-verify.md
+branch_status: handled
+created_at: 2026-06-20
+verified_at: 2026-06-20
+archived: true
+build_command: go build ./pkg/datapath/linux/bandwidth/
+verify_command: go test ./pkg/datapath/linux/bandwidth/ ./pkg/datapath/types/
