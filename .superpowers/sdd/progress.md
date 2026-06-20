@@ -16,3 +16,8 @@ review_mode: thorough | tdd_mode: tdd | build_mode: subagent-driven-development
 Task Phase1: complete (commit 818099e, RED TestEdtInfoDynamicFields fail -> GREEN pass; alignchecker PASS vs compiled bpf_alignchecker.o; size 56B unchanged)
 Task Phase2: complete (commit ac7faa2; bpf/tests/edt_test.c RED 3 fails -> GREEN 3 pass via BPF_PROG_RUN; bpf_lxc.o+bpf_host.o build clean -Werror)
 Task Phase2 review: Critical fixed (drop path), commit 4892698; 4/4 bpf subtests PASS; datapath build clean.
+Phase 4 CORE (alloc algorithm): commits ef4a950 (impl, 12 tests) + 5e449e6 (review fixes). 
+  Opus review found 3 real bugs (C1 uint64 overflow >34Gbps, I1 geometric reclaim never completing, I2 hasSurplus misclassifying contention) — all FIXED + regression tests (13 tests total). 
+  REMAINING Phase 4 wiring: 4.1 ticker cell, 4.2 sent_bytes->rate sampling, 4.6 write EffBps to Table[Edt]+reconciler. 
+  REMAINING Phase 3: request annotation, C sysfs probe, flags, Table[Edt] EffBps/Request fields. 
+  REMAINING Phase 5: integration tests + full build.
