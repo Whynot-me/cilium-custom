@@ -11,9 +11,9 @@
 
 ## 2. 数据面整形与计数
 
-- [ ] 2.1 修改 `bpf/lib/edt.h` 的 `edt_sched_departure`：`eff_bps>0` 用 `eff_bps`，否则回退 `bps`
-- [ ] 2.2 在数据面放行包时累加 `sent_bytes`（有效长度）
-- [ ] 2.3 验证未配置 request 的 pod 行为与现有 limit 一致（兼容性）
+- [x] 2.1 修改 `bpf/lib/edt.h` 的 `edt_sched_departure`：`eff_bps>0` 用 `eff_bps`，否则回退 `bps`
+- [x] 2.2 在数据面放行包时累加 `sent_bytes`（有效长度）
+- [x] 2.3 验证未配置 request 的 pod 行为与现有 limit 一致（兼容性）
 
 ## 3. 配置入口
 
