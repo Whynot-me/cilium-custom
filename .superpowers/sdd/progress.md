@@ -21,3 +21,6 @@ Phase 4 CORE (alloc algorithm): commits ef4a950 (impl, 12 tests) + 5e449e6 (revi
   REMAINING Phase 4 wiring: 4.1 ticker cell, 4.2 sent_bytes->rate sampling, 4.6 write EffBps to Table[Edt]+reconciler. 
   REMAINING Phase 3: request annotation, C sysfs probe, flags, Table[Edt] EffBps/Request fields. 
   REMAINING Phase 5: integration tests + full build.
+Phase 3 (3.1-3.4) DONE: commit fad3ac7. Edt Request/EffBps fields, BandwidthConfig flags+Validate, capacity.go sysfs probe, EgressBandwidthRequest annotation.
+Phase 4 partial DONE: commits ef4a950+5e449e6 (alloc algo), 60c2a92 (sampling+cycle). Tasks 4.2-4.5 done. Tests cover 5.1-5.3.
+REMAINING: 4.1 ticker cell (live), 4.6 map writeback (live statedb wiring), 5.4 full build.
