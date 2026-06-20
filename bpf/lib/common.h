@@ -358,7 +358,9 @@ struct edt_info {
 	__u64		t_horizon_drop;
 	__u32		prio;
 	__u32		pad_32;
-	__u64		pad[3];
+	__u64		eff_bps;
+	__u64		request;
+	__u64		sent_bytes;
 };
 
 struct remote_endpoint_info {

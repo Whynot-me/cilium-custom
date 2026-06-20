@@ -35,12 +35,21 @@ func (k *EdtId) String() string  { return fmt.Sprintf("%d", int(k.Id)) }
 func (k *EdtId) New() bpf.MapKey { return &EdtId{} }
 
 type EdtInfo struct {
-	Bps             uint64    `align:"bps"`
-	TimeLast        uint64    `align:"t_last"`
-	TimeHorizonDrop uint64    `align:"t_horizon_drop"`
-	Prio            uint32    `align:"prio"`
-	Pad32           uint32    `align:"pad_32"`
-	Pad             [3]uint64 `align:"pad"`
+	Bps             uint64 `align:"bps"`
+	TimeLast        uint64 `align:"t_last"`
+	TimeHorizonDrop uint64 `align:"t_horizon_drop"`
+	Prio            uint32 `align:"prio"`
+	Pad32           uint32 `align:"pad_32"`
+	// EffBps is the effective ceiling written back by the node bandwidth
+	// controller. When non-zero the datapath paces on it; zero means the
+	// entry is not managed by the controller and the datapath falls back to
+	// Bps (the static limit), preserving the original behaviour.
+	EffBps uint64 `align:"eff_bps"`
+	// Request is the minimum guaranteed rate (bytes/sec) for this endpoint.
+	Request uint64 `align:"request"`
+	// SentBytes is a cumulative byte counter maintained by the datapath, used
+	// by the controller to observe each endpoint's actual send rate.
+	SentBytes uint64 `align:"sent_bytes"`
 }
 
 func (v *EdtInfo) String() string    { return fmt.Sprintf("%d, %d", int(v.Bps), int(v.Prio)) }
