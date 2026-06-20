@@ -5,6 +5,10 @@
 
 package bandwidth
 
+import (
+	"math/bits"
+)
+
 // PodState is the per-endpoint input to the allocation algorithm for one
 // control cycle. All rates are in bytes/sec, matching edt_info.
 type PodState struct {
@@ -38,9 +42,10 @@ type AllocParams struct {
 	// AlphaUp is the fast-ramp EMA factor in percent (0..100) used when the
 	// node has ample surplus (cold start).
 	AlphaUp uint64
-	// ReclaimCycles bounds how fast bandwidth is reclaimed to protect a
-	// request pod: the per-cycle reclaim step is at least 1/ReclaimCycles of
-	// the gap so a request is restored within ReclaimCycles cycles.
+	// ReclaimCycles is the upper bound (in cycles) within which a request must
+	// be restored to a pod whose idle bandwidth was lent out. The reclaim path
+	// releases borrowed bandwidth immediately (one cycle), which is always
+	// within this bound; the field documents the guaranteed worst case.
 	ReclaimCycles uint64
 	// SaturatedPct (beta) is the percentage of CurrentEff at/above which the
 	// observed rate is considered "saturated" (auxiliary demand signal).
@@ -166,7 +171,10 @@ func AllocateEffBps(pods []PodState, pr AllocParams) []uint64 {
 			if p.Request > 0 {
 				w = p.Request
 			}
-			share := uint64(pool) * w / totalWeight
+			// share = pool * w / totalWeight via a 128-bit intermediate so a
+			// high-bandwidth node (pool and w both ~C, up to ~100Gbps) cannot
+			// overflow uint64.
+			share := mulDiv(uint64(pool), w, totalWeight)
 			target[i] = lower[i] + share
 		}
 		// Clamp the target to the pod's limit.
@@ -180,9 +188,23 @@ func AllocateEffBps(pods []PodState, pr AllocParams) []uint64 {
 	}
 
 	// --- Step 4: four-quadrant asymmetric convergence. ---
-	hasSurplus := pool > 0
+	// hasSurplus reflects TRUE free capacity (C beyond all lower bounds),
+	// excluding idle request: borrowing idle request from another pod is
+	// contention (that pod may reclaim it), so it must use the slow step, not
+	// the fast ramp. Only genuinely unowned headroom is safe to grab fast.
+	hasSurplus := int64(pr.Capacity)-int64(reserved) > 0
+	// needReclaim is set when any request pod is not yet receiving its request
+	// (its eff is below request while it wants it): borrowers must give
+	// bandwidth back promptly to honor the guarantee.
+	needReclaim := false
+	for _, p := range pods {
+		if p.Request > 0 && p.CurrentEff < p.Request && p.wantsMore(pr) {
+			needReclaim = true
+			break
+		}
+	}
 	for i, p := range pods {
-		out[i] = convergeStep(p.CurrentEff, target[i], lower[i], hasSurplus, pr)
+		out[i] = convergeStep(p.CurrentEff, target[i], lower[i], hasSurplus, needReclaim, pr)
 		// Final clamp to bounds and positivity.
 		if out[i] < lower[i] {
 			out[i] = lower[i]
@@ -197,12 +219,35 @@ func AllocateEffBps(pods []PodState, pr AllocParams) []uint64 {
 	return out
 }
 
-// convergeStep moves cur toward target. Going up with surplus uses the fast
-// ramp (AlphaUp); going up under contention uses the slow step (Alpha). Going
-// down, the step is at least the reclaim fraction (1/ReclaimCycles of the gap)
-// so a request pod reclaims bandwidth within ReclaimCycles cycles, but never
-// below the lower bound.
-func convergeStep(cur, target, lower uint64, hasSurplus bool, pr AllocParams) uint64 {
+// mulDiv returns a*b/d computed with a 128-bit intermediate so a*b cannot
+// overflow uint64 (rates can reach ~100Gbps, so a*b exceeds 2^64). d is
+// assumed non-zero by the caller.
+func mulDiv(a, b, d uint64) uint64 {
+	hi, lo := bits.Mul64(a, b)
+	if hi == 0 {
+		return lo / d
+	}
+	// hi < d is guaranteed in our use (share <= pool), so Div64 won't panic.
+	if hi >= d {
+		// Defensive: avoid a divide overflow panic; fall back to a lossy but
+		// safe computation. Should not happen for share = pool*w/totalWeight
+		// where w <= totalWeight.
+		return a / d * b
+	}
+	q, _ := bits.Div64(hi, lo, d)
+	return q
+}
+
+// convergeStep moves cur toward target.
+//
+// Up + true surplus (cold start): fast ramp (AlphaUp).
+// Up + contention (borrowing idle request): slow step (Alpha).
+// Down to protect a request (needReclaim): jump straight to target so the
+//
+//	request is restored within one cycle (well inside the N-cycle bound).
+//
+// Down to rebalance: slow step (Alpha). Never below the lower bound.
+func convergeStep(cur, target, lower uint64, hasSurplus, needReclaim bool, pr AllocParams) uint64 {
 	if cur == 0 {
 		// New / unmanaged pod: jump straight to target (at least lower) so a
 		// request is honored immediately and a cold-started best-effort pod
@@ -221,18 +266,20 @@ func convergeStep(cur, target, lower uint64, hasSurplus bool, pr AllocParams) ui
 			alpha = pr.AlphaUp
 		}
 		step := (target - cur) * alpha / 100
+		if step == 0 {
+			step = 1 // guarantee upward progress
+		}
 		return cur + step
 	}
-	// target < cur: reclaim/step down. Step at least 1/ReclaimCycles of the
-	// gap (bounded reclaim), and at least the slow-step amount.
+	// target < cur: step down.
 	gap := cur - target
-	step := gap * pr.Alpha / 100
-	if pr.ReclaimCycles > 0 {
-		reclaimStep := gap / pr.ReclaimCycles
-		if reclaimStep > step {
-			step = reclaimStep
-		}
+	if needReclaim {
+		// Protect a request pod: release the borrowed bandwidth immediately
+		// (bounded reclaim within the N-cycle guarantee).
+		return target
 	}
+	// Rebalance: gentle slow step to avoid oscillation.
+	step := gap * pr.Alpha / 100
 	if step == 0 {
 		step = gap // ensure progress
 	}
