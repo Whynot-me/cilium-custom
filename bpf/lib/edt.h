@@ -46,6 +46,7 @@ edt_sched_departure(struct __ctx_buff *ctx, __be16 proto)
 	__u64 delay, now, t, t_next;
 	struct edt_id aggregate;
 	struct edt_info *info;
+	__u64 rate;
 
 	if (!eth_is_supported_ethertype(proto))
 		return CTX_ACT_OK;
@@ -60,14 +61,26 @@ edt_sched_departure(struct __ctx_buff *ctx, __be16 proto)
 	info = map_lookup_elem(&THROTTLE_MAP, &aggregate);
 	if (!info)
 		return CTX_ACT_OK;
-	if (!info->bps)
+
+	/* Account for the bytes leaving this aggregate so the node bandwidth
+	 * controller can observe the actual send rate. Counted for every
+	 * forwarded packet regardless of whether pacing applies below.
+	 */
+	__sync_fetch_and_add(&info->sent_bytes, (__u64)ctx_wire_len(ctx));
+
+	/* eff_bps is the dynamic ceiling written back by the controller. When
+	 * it is zero the entry is not managed by the controller, so fall back
+	 * to the static limit bps, preserving the original behaviour.
+	 */
+	rate = info->eff_bps ? : info->bps;
+	if (!rate)
 		goto out;
 
 	now = ktime_get_ns();
 	t = ctx->tstamp;
 	if (t < now)
 		t = now;
-	delay = ((__u64)ctx_wire_len(ctx)) * NSEC_PER_SEC / info->bps;
+	delay = ((__u64)ctx_wire_len(ctx)) * NSEC_PER_SEC / rate;
 	t_next = READ_ONCE(info->t_last) + delay;
 	if (t_next <= t) {
 		WRITE_ONCE(info->t_last, t);
