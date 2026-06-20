@@ -19,8 +19,8 @@
 
 ## 3. backlog 阈值可配 flag
 
-- [ ] 3.1 `pkg/datapath/types/bandwidth.go`：新增 `BacklogThresholdNS` 配置项 + flag 定义 + 默认值 + `Validate()` 范围校验
-- [ ] 3.2 `pkg/datapath/linux/bandwidth/controller.go`：用 `Config.BacklogThresholdNS` 替换硬编码的 `BacklogThreshN: 0`
+- [x] 3.1 `pkg/datapath/types/bandwidth.go`：新增 `BacklogThresholdNS` 配置项 + flag 定义 + 默认值 + `Validate()` 范围校验
+- [x] 3.2 `pkg/datapath/linux/bandwidth/controller.go`：用 `Config.BacklogThresholdNS` 替换硬编码的 `BacklogThreshN: 0`
 
 ## 4. 测试与验证
 

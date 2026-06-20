@@ -30,6 +30,9 @@ const (
 	ReclaimCyclesFlag = "bandwidth-reclaim-cycles"
 	// SaturatedPctFlag 饱和率阈值 β（百分比）。
 	SaturatedPctFlag = "bandwidth-saturated-percent"
+	// BacklogThresholdNSFlag 是 EDT 积压需求判定主信号阈值（纳秒）：
+	// t_last-now 超过该值视为 pod 想要更多带宽。
+	BacklogThresholdNSFlag = "bandwidth-backlog-threshold-ns"
 )
 
 type BandwidthConfig struct {
@@ -66,6 +69,11 @@ type BandwidthConfig struct {
 	// SaturatedPct 是饱和率阈值 β（百分比，1–100）：observed >= β%·eff 视为
 	// 饱和（需求判定的辅助信号）。
 	SaturatedPct int
+
+	// BacklogThresholdNS 是需求判定主信号阈值（纳秒，>=0）：采样时某 pod 的
+	// t_last-now 超过该值视为想要更多带宽。默认 1ms，过滤单包级抖动又远小于
+	// 控制周期。
+	BacklogThresholdNS int
 }
 
 func (def BandwidthConfig) Flags(flags *pflag.FlagSet) {
@@ -79,6 +87,7 @@ func (def BandwidthConfig) Flags(flags *pflag.FlagSet) {
 	flags.Int(ConvergeAlphaUpPctFlag, def.ConvergeAlphaUpPct, "EMA fast-ramp percent (1-100) used when the node has spare capacity")
 	flags.Int(ReclaimCyclesFlag, def.ReclaimCycles, "Upper bound in cycles for reclaiming bandwidth to protect a request")
 	flags.Int(SaturatedPctFlag, def.SaturatedPct, "Saturation threshold percent (1-100): observed >= pct*eff_bps counts as wanting more")
+	flags.Int(BacklogThresholdNSFlag, def.BacklogThresholdNS, "EDT backlog threshold in ns above which a pod is deemed to want more bandwidth")
 }
 
 // Validate 校验 request 特性相关配置项的取值范围。仅在 EnableBandwidthRequest
@@ -108,6 +117,9 @@ func (c BandwidthConfig) Validate() error {
 	if c.SaturatedPct < 1 || c.SaturatedPct > 100 {
 		return fmt.Errorf("--%s must be in [1,100], got %d", SaturatedPctFlag, c.SaturatedPct)
 	}
+	if c.BacklogThresholdNS < 0 {
+		return fmt.Errorf("--%s must be >= 0, got %d", BacklogThresholdNSFlag, c.BacklogThresholdNS)
+	}
 	return nil
 }
 
@@ -123,6 +135,7 @@ var DefaultBandwidthConfig = BandwidthConfig{
 	ConvergeAlphaUpPct:       100,
 	ReclaimCycles:            2,
 	SaturatedPct:             90,
+	BacklogThresholdNS:       1000000, // 1ms：过滤单包级抖动，又远小于控制周期
 }
 
 type BandwidthManager interface {

@@ -28,6 +28,9 @@ func TestBandwidthConfigRequestDefaults(t *testing.T) {
 	if c.SaturatedPct == 0 || c.SaturatedPct > 100 {
 		t.Errorf("SaturatedPct 默认应在 (0,100]，got %d", c.SaturatedPct)
 	}
+	if c.BacklogThresholdNS != 1000000 {
+		t.Errorf("BacklogThresholdNS 默认应为 1000000 (1ms)，got %d", c.BacklogThresholdNS)
+	}
 }
 
 // TestBandwidthConfigValidate 验证参数边界校验。
@@ -53,6 +56,8 @@ func TestBandwidthConfigValidate(t *testing.T) {
 		{"reclaimCycles 为0无效", func(c *BandwidthConfig) { c.ReclaimCycles = 0 }, true},
 		{"saturatedPct 为0无效", func(c *BandwidthConfig) { c.SaturatedPct = 0 }, true},
 		{"saturatedPct>100无效", func(c *BandwidthConfig) { c.SaturatedPct = 101 }, true},
+		{"backlog 阈值为负无效", func(c *BandwidthConfig) { c.BacklogThresholdNS = -1 }, true},
+		{"backlog 阈值为0有效", func(c *BandwidthConfig) { c.BacklogThresholdNS = 0 }, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
