@@ -70,10 +70,11 @@ var EdtIDIndex = statedb.Index[Edt, uint16]{
 	Unique:     true,
 }
 
-func NewEdt(endpointID uint16, bytesPerSecond uint64, prio uint32) Edt {
+func NewEdt(endpointID uint16, bytesPerSecond uint64, request uint64, prio uint32) Edt {
 	return Edt{
 		EndpointID:      endpointID,
 		BytesPerSecond:  bytesPerSecond,
+		Request:         request,
 		Prio:            prio,
 		TimeHorizonDrop: uint64(DefaultDropHorizon),
 		Status:          reconciler.StatusPending(),

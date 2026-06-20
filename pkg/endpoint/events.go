@@ -198,10 +198,11 @@ func (ev *EndpointNoTrackEvent) Handle(res chan interface{}) {
 // EndpointPolicyBandwidthEvent contains all fields necessary to update
 // the Pod's bandwidth policy.
 type EndpointPolicyBandwidthEvent struct {
-	bwm             datapath.BandwidthManager
-	ep              *Endpoint
-	bandwidthEgress string
-	priority        string
+	bwm              datapath.BandwidthManager
+	ep               *Endpoint
+	bandwidthEgress  string
+	bandwidthRequest string
+	priority         string
 }
 
 // Handle handles the policy bandwidth update.
@@ -263,8 +264,26 @@ func (ev *EndpointPolicyBandwidthEvent) Handle(res chan interface{}) {
 		bwmUpdateNeeded = true
 	}
 
+	// 解析 egress request 注解（最小保证速率）。复用 limit 的解析器，单位一致。
+	// 解析失败按现有 limit 失败方式降级：记录日志、当作未配 request(=0)，不阻断
+	// endpoint 处理。request 是独立于 limit/priority 的可选信号，用本地 err 避免
+	// 干扰上面的 bwmUpdateNeeded 判定。
+	var requestBps uint64
+	if ev.bandwidthRequest != "" {
+		if r, rerr := bandwidth.GetBytesPerSec(ev.bandwidthRequest); rerr != nil {
+			e.getLogger().WithError(rerr).Debugf("failed to parse bandwidth request %q", ev.bandwidthRequest)
+		} else {
+			requestBps = r
+			if bps != 0 && requestBps > bps {
+				// request 超过 limit：不在此 clamp（控制器层 lower>limit 兜底是唯一
+				// clamp 点），仅记录便于排障。
+				e.getLogger().Debugf("egress request %d 超过 limit %d，将由控制器钳制到 limit", requestBps, bps)
+			}
+		}
+	}
+
 	if bwmUpdateNeeded {
-		ev.bwm.UpdateBandwidthLimit(e.ID, bps, uint32(prio))
+		ev.bwm.UpdateBandwidthLimit(e.ID, bps, requestBps, uint32(prio))
 	} else {
 		ev.bwm.DeleteBandwidthLimit(e.ID)
 	}

@@ -85,7 +85,7 @@ func (m *manager) defines() (defines.Map, error) {
 	return cDefinesMap, nil
 }
 
-func (m *manager) UpdateBandwidthLimit(epID uint16, bytesPerSecond uint64, prio uint32) {
+func (m *manager) UpdateBandwidthLimit(epID uint16, bytesPerSecond uint64, request uint64, prio uint32) {
 	if m.enabled {
 		txn := m.params.DB.WriteTxn(m.params.EdtTable)
 
@@ -99,12 +99,12 @@ func (m *manager) UpdateBandwidthLimit(epID uint16, bytesPerSecond uint64, prio 
 		if !found {
 			m.params.EdtTable.Insert(
 				txn,
-				bwmap.NewEdt(hostEpID, 0, GuaranteedQoSDefaultPriority),
+				bwmap.NewEdt(hostEpID, 0, 0, GuaranteedQoSDefaultPriority),
 			)
 		}
 		m.params.EdtTable.Insert(
 			txn,
-			bwmap.NewEdt(epID, bytesPerSecond, prio),
+			bwmap.NewEdt(epID, bytesPerSecond, request, prio),
 		)
 		txn.Commit()
 	}

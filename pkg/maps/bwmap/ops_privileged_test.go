@@ -38,7 +38,7 @@ func TestPrivilegedThrottleOpsPreservesDatapathFields(t *testing.T) {
 
 	// 2. 控制器写回 eff_bps：经 throttleOps.Update（read-modify-write）。
 	ops := newThrottleOps(m)
-	e := NewEdt(epID, 1000, 0)
+	e := NewEdt(epID, 1000, 0, 0)
 	e.EffBps = 700
 	e.Request = 300
 	require.NoError(t, ops.Update(context.Background(), nil, 0, e))

@@ -1789,6 +1789,7 @@ func (e *Endpoint) metadataResolver(ctx context.Context,
 	}())
 	e.UpdateBandwidthPolicy(bwm,
 		pod.Annotations[bandwidth.EgressBandwidth],
+		pod.Annotations[bandwidth.EgressBandwidthRequest],
 		pod.Annotations[bandwidth.Priority],
 	)
 

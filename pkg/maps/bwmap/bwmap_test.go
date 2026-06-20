@@ -57,11 +57,35 @@ func TestEdtInfoDynamicFields(t *testing.T) {
 	}
 }
 
+// TestNewEdtSetsRequest 验证 NewEdt 把 request 参数写入 Edt.Request，并能
+// 随 edtInfoFromEdt 映射进 EdtInfo.Request，使控制器拿到真实 request。
+func TestNewEdtSetsRequest(t *testing.T) {
+	e := NewEdt(7, 1000, 250, 2)
+	if e.Request != 250 {
+		t.Errorf("Edt.Request = %d, want 250", e.Request)
+	}
+	if e.BytesPerSecond != 1000 {
+		t.Errorf("Edt.BytesPerSecond = %d, want 1000", e.BytesPerSecond)
+	}
+	if v := edtInfoFromEdt(e); v.Request != 250 {
+		t.Errorf("EdtInfo.Request = %d, want 250", v.Request)
+	}
+}
+
+// TestNewEdtZeroRequestIsBestEffort 验证未配 request（request=0）的 pod，
+// EdtInfo.Request 为 0，等价于现有 best-effort。
+func TestNewEdtZeroRequestIsBestEffort(t *testing.T) {
+	e := NewEdt(7, 1000, 0, 2)
+	if v := edtInfoFromEdt(e); v.Request != 0 {
+		t.Errorf("EdtInfo.Request = %d, want 0", v.Request)
+	}
+}
+
 // TestEdtBinaryValueMapsRequestAndEffBps 验证 Edt（statedb 值）序列化到
 // EdtInfo（map value）时，会把 Request 与 EffBps 一并带入，使控制器写回的
 // 动态字段能真正落到 BPF map。
 func TestEdtBinaryValueMapsRequestAndEffBps(t *testing.T) {
-	e := NewEdt(7, 1000, 5)
+	e := NewEdt(7, 1000, 0, 5)
 	e.Request = 300
 	e.EffBps = 700
 
