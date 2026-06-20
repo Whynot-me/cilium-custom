@@ -1,22 +1,24 @@
 workflow: full
-phase: build
+phase: archive
 context_compression: off
-build_mode: subagent-driven-development
+build_mode: executing-plans
 build_pause: null
-subagent_dispatch: confirmed
+subagent_dispatch: null
 tdd_mode: tdd
 review_mode: thorough
 isolation: branch
-verify_mode: null
+verify_mode: full
 auto_transition: true
 base_ref: 0db95967f554c95ee21a1fb7268bb5785e563d9d
 design_doc: docs/superpowers/specs/2026-06-20-edt-bandwidth-request-guarantee-design.md
 plan: docs/superpowers/plans/2026-06-20-edt-bandwidth-request-guarantee.md
-verify_result: pending
-verification_report: null
-branch_status: pending
+verify_result: pass
+verification_report: docs/superpowers/reports/2026-06-20-edt-bandwidth-request-guarantee-verify.md
+branch_status: handled
 created_at: 2026-06-20
-verified_at: null
-archived: false
+verified_at: 2026-06-20
+archived: true
 handoff_context: openspec/changes/edt-bandwidth-request-guarantee/.comet/handoff/design-context.json
 handoff_hash: 0ae2db504a8a9cbbe6fd781a06e7f733d2e0ceabd283ade879a78294eb72ab17
+build_command: go build ./pkg/datapath/linux/bandwidth/ ./pkg/maps/bwmap/ ./pkg/datapath/types/
+verify_command: go test ./pkg/datapath/linux/bandwidth/ ./pkg/maps/bwmap/ ./pkg/datapath/types/ ./pkg/datapath/alignchecker/

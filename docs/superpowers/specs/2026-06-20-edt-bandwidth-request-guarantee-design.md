@@ -2,6 +2,8 @@
 comet_change: edt-bandwidth-request-guarantee
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-06-20-edt-bandwidth-request-guarantee
+status: final
 ---
 
 # EDT 带宽 Request 保证与动态借用 — 技术设计

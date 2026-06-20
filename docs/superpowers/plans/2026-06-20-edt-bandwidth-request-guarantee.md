@@ -4,6 +4,7 @@ role: implementation-plan
 canonical_spec: openspec
 base_ref: 0db95967f554c95ee21a1fb7268bb5785e563d9d
 design_doc: docs/superpowers/specs/2026-06-20-edt-bandwidth-request-guarantee-design.md
+archived-with: 2026-06-20-edt-bandwidth-request-guarantee
 ---
 
 # EDT 带宽 Request 保证与动态借用 — 实现计划
@@ -26,6 +27,7 @@ design_doc: docs/superpowers/specs/2026-06-20-edt-bandwidth-request-guarantee-de
 - **Go↔C 对齐**：任何字段增改同步 C struct + Go struct + alignchecker，并跑对齐测试。
 - **兼容回退**：未配 request / C 探测失败 / 未启 flag ⇒ 行为与现有纯 limit 完全一致。
 
+archived-with: 2026-06-20-edt-bandwidth-request-guarantee
 ---
 
 ## 阶段 1 — 数据结构扩展与对齐（tasks 1.1–1.4）
@@ -84,6 +86,7 @@ design_doc: docs/superpowers/specs/2026-06-20-edt-bandwidth-request-guarantee-de
 
 验收：上述测试全部通过；alignchecker 通过；无回归。
 
+archived-with: 2026-06-20-edt-bandwidth-request-guarantee
 ---
 
 ## 执行顺序与提交
