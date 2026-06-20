@@ -24,3 +24,6 @@ Phase 4 CORE (alloc algorithm): commits ef4a950 (impl, 12 tests) + 5e449e6 (revi
 Phase 3 (3.1-3.4) DONE: commit fad3ac7. Edt Request/EffBps fields, BandwidthConfig flags+Validate, capacity.go sysfs probe, EgressBandwidthRequest annotation.
 Phase 4 partial DONE: commits ef4a950+5e449e6 (alloc algo), 60c2a92 (sampling+cycle). Tasks 4.2-4.5 done. Tests cover 5.1-5.3.
 REMAINING: 4.1 ticker cell (live), 4.6 map writeback (live statedb wiring), 5.4 full build.
+Phase 4 wiring (4.1/4.6) DONE: commit 2f0a60a — registerController job.Timer, reconcileCycle (probe C / dump map / read Edt / runCycle / write EffBps back). daemon builds.
+Phase 5 (5.4) DONE: Go suites + alignchecker (real obj) + BPF bpf_lxc/host/overlay -Werror + edt BPF_PROG_RUN all green.
+ALL 5 PHASES COMPLETE. tasks.md fully checked.
