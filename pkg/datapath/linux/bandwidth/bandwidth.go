@@ -28,6 +28,9 @@ import (
 const (
 	// EgressBandwidth is the K8s Pod annotation.
 	EgressBandwidth = "kubernetes.io/egress-bandwidth"
+	// EgressBandwidthRequest 是 egress 带宽 request（最小保证速率）的 Pod 注解。
+	// 沿用 EgressBandwidth 作为 limit；未配置时 request 视为 0（best-effort）。
+	EgressBandwidthRequest = "bandwidth.cilium.io/egress-request"
 	// IngressBandwidth is the K8s Pod annotation.
 	IngressBandwidth = "kubernetes.io/ingress-bandwidth"
 	// Priority is the Cilium Pod priority annotation.

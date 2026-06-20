@@ -56,3 +56,27 @@ func TestEdtInfoDynamicFields(t *testing.T) {
 		}
 	}
 }
+
+// TestEdtBinaryValueMapsRequestAndEffBps 验证 Edt（statedb 值）序列化到
+// EdtInfo（map value）时，会把 Request 与 EffBps 一并带入，使控制器写回的
+// 动态字段能真正落到 BPF map。
+func TestEdtBinaryValueMapsRequestAndEffBps(t *testing.T) {
+	e := NewEdt(7, 1000, 5)
+	e.Request = 300
+	e.EffBps = 700
+
+	// 直接断言映射后的 EdtInfo 字段。
+	v := edtInfoFromEdt(e)
+	if v.Bps != 1000 {
+		t.Errorf("Bps = %d, want 1000", v.Bps)
+	}
+	if v.Request != 300 {
+		t.Errorf("Request = %d, want 300", v.Request)
+	}
+	if v.EffBps != 700 {
+		t.Errorf("EffBps = %d, want 700", v.EffBps)
+	}
+	if v.Prio != 5 {
+		t.Errorf("Prio = %d, want 5", v.Prio)
+	}
+}

@@ -29,6 +29,13 @@ type Edt struct {
 	// BytesPerSecond is the bandwidth limit for the endpoint.
 	BytesPerSecond uint64
 
+	// Request 是该 endpoint 的最小保证速率（bytes/sec），0 表示 best-effort。
+	Request uint64
+
+	// EffBps 是节点带宽控制器写回的有效天花板（bytes/sec）。为 0 表示该
+	// entry 未被控制器接管，数据面回退到 BytesPerSecond（兼容原有 limit 行为）。
+	EffBps uint64
+
 	Prio uint32
 
 	// TimeHorizonDrop is the maximum allowed departure time nanoseconds
@@ -72,13 +79,22 @@ func (e Edt) BinaryKey() encoding.BinaryMarshaler {
 }
 
 func (e Edt) BinaryValue() encoding.BinaryMarshaler {
-	v := EdtInfo{
+	v := edtInfoFromEdt(e)
+	return bpf.StructBinaryMarshaler{Target: &v}
+}
+
+// edtInfoFromEdt 把 statedb 的 Edt 映射为写入 cilium_throttle map 的 EdtInfo。
+// Request 与 EffBps 是 request 特性新增的动态字段，必须一并带入，否则控制器
+// 写回的有效速率无法到达数据面。
+func edtInfoFromEdt(e Edt) EdtInfo {
+	return EdtInfo{
 		Bps:             e.BytesPerSecond,
 		TimeLast:        0, // Used on the BPF-side
 		TimeHorizonDrop: e.TimeHorizonDrop,
 		Prio:            e.Prio,
+		EffBps:          e.EffBps,
+		Request:         e.Request,
 	}
-	return bpf.StructBinaryMarshaler{Target: &v}
 }
 
 func (e Edt) TableHeader() []string {
