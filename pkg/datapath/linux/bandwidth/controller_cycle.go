@@ -38,18 +38,23 @@ func (c *rateController) runCycle(inputs []cycleInput, p AllocParams, periodMS i
 	for i, in := range inputs {
 		prev, hasPrev := c.prevBytes[in.epID]
 		var observed uint64
+		// rateUnavailable：有上周期记录但本周期采样判定计数回退（cur<prev，
+		// entry 重建/重置）。首次出现（无上周期记录）不算回退，按 0 速率正常处理。
+		var rateUnavailable bool
 		if hasPrev {
 			if r, ok := sampleRate(prev, in.sentBytes, periodMS); ok {
 				observed = r
+			} else {
+				rateUnavailable = true
 			}
-			// ok==false（计数回退）时 observed 保持 0：本周期速率不可用。
 		}
 		pods[i] = PodState{
-			Request:    in.request,
-			Limit:      in.limit,
-			Observed:   observed,
-			BacklogNS:  in.backlogNS,
-			CurrentEff: in.currentEff,
+			Request:         in.request,
+			Limit:           in.limit,
+			Observed:        observed,
+			BacklogNS:       in.backlogNS,
+			CurrentEff:      in.currentEff,
+			RateUnavailable: rateUnavailable,
 		}
 		// 更新跨周期状态。
 		c.prevBytes[in.epID] = in.sentBytes

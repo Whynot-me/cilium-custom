@@ -27,6 +27,10 @@ type PodState struct {
 	// CurrentEff is the eff_bps written in the previous cycle. Zero means the
 	// pod was not yet managed (new pod / first cycle).
 	CurrentEff uint64
+	// RateUnavailable 为 true 表示本周期 Observed 不可用（计数器回退/entry
+	// 重建），而非真实的 0 速率。此时不能把该 pod 的 request 当作闲置借出，
+	// 否则会把正在使用的 request 误借给别人，短暂违反 request 保证。
+	RateUnavailable bool
 }
 
 // AllocParams holds node capacity and the tunable convergence parameters.
@@ -137,8 +141,10 @@ func AllocateEffBps(pods []PodState, pr AllocParams) []uint64 {
 	}
 	pool := int64(pr.Capacity) - int64(reserved)
 	// Add idle request: request_i - observed_i when the owner under-uses it.
+	// 计数回退（RateUnavailable）的 pod 速率不可信，不能把它的 request 当闲置
+	// 借出——否则正在满速发送的 pod 的 request 会被误借。
 	for _, p := range pods {
-		if p.Request > 0 && p.Observed < p.Request {
+		if p.Request > 0 && !p.RateUnavailable && p.Observed < p.Request {
 			pool += int64(p.Request - p.Observed)
 		}
 	}

@@ -265,3 +265,28 @@ func TestAlloc_ManagedEffAlwaysPositive(t *testing.T) {
 		}
 	}
 }
+
+// R4 回归：当某 request pod 的速率不可用（计数回退），它的 request 不应被当作
+// 闲置借给别人。对比 rateValid 与 rateUnavailable 两种情况下借用方的所得。
+func TestAlloc_CounterResetDoesNotLendRequest(t *testing.T) {
+	p := defaultAllocParams(1000)
+
+	// A：request 500，本周期 observed 不可用（计数回退）。B：想要更多。
+	// 若误把 A 的 500 request 当闲置借出，B 会借到更多——这是要防止的。
+	mk := func(aUnavailable bool) []uint64 {
+		a := ps(500, 800, 0, 0, 500)
+		a.RateUnavailable = aUnavailable
+		b := ps(100, 1000, 100, 50, 100) // B 想要更多
+		return AllocateEffBps([]PodState{a, b}, p)
+	}
+
+	// A 速率有效且 observed=0（真空闲）：B 可借 A 的闲置 request。
+	gainValid := mk(false)[1] - 100
+	// A 速率不可用（计数回退）：A 的 request 不计入闲置，B 借得更少。
+	gainUnavailable := mk(true)[1] - 100
+
+	if gainUnavailable >= gainValid {
+		t.Fatalf("计数回退的 request 不应被借出：unavailable 借得 %d 应小于 valid 借得 %d",
+			gainUnavailable, gainValid)
+	}
+}

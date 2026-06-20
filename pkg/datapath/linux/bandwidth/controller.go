@@ -54,6 +54,18 @@ type bandwidthController struct {
 	p    controllerParams
 	rc   *rateController
 	read linkSpeedReader
+	// probeOK 记录上一周期 C 探测是否成功，用于日志退避：连续失败不刷屏，
+	// 仅在状态变化（首次失败/恢复成功）时记录。初始为 true，使第一次失败会报。
+	probeOK bool
+}
+
+// probeLogDecision 根据上一周期与本周期的探测结果，决定是否记录日志。
+// 连续失败静默（已有 metric 计数），仅状态变化时记录：首次失败 Warn、恢复 Info。
+func probeLogDecision(prevOK, nowOK bool) (warn, recovered bool) {
+	if !nowOK {
+		return prevOK, false // 仅当上次成功（含初始）时才 Warn
+	}
+	return false, !prevOK // 上次失败、本次成功 -> 恢复
 }
 
 // registerController 注册周期控制器。仅在带宽管理与 request 特性都开启时生效。
@@ -66,9 +78,10 @@ func registerController(p controllerParams) error {
 	}
 
 	c := &bandwidthController{
-		p:    p,
-		rc:   newRateController(),
-		read: sysfsLinkSpeedMbps,
+		p:       p,
+		rc:      newRateController(),
+		read:    sysfsLinkSpeedMbps,
+		probeOK: true, // 初始视为成功，使首次探测失败会记录一次
 	}
 
 	period := time.Duration(p.Config.BandwidthControlPeriodMS) * time.Millisecond
@@ -84,10 +97,18 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 	capacity, err := computeNodeCapacity(devs, c.p.Config.NodeBandwidthFraction, c.read)
 	if err != nil {
 		c.p.Metrics.ProbeFailures.Inc()
-		c.p.Log.Warn("无法探测节点链路速率，本周期跳过动态带宽分配，保持纯 limit 行为",
-			logfields.Error, err)
+		// 日志退避：连续失败不刷屏，仅首次失败记录一次（metric 持续计数）。
+		if warn, _ := probeLogDecision(c.probeOK, false); warn {
+			c.p.Log.Warn("无法探测节点链路速率，本周期跳过动态带宽分配，保持纯 limit 行为",
+				logfields.Error, err)
+		}
+		c.probeOK = false
 		return nil
 	}
+	if _, recovered := probeLogDecision(c.probeOK, true); recovered {
+		c.p.Log.Info("节点链路速率探测已恢复，继续动态带宽分配")
+	}
+	c.probeOK = true
 	c.p.Metrics.NodeCapacity.Set(float64(capacity))
 
 	// 2. 从 cilium_throttle map 读取每个 entry 的观测值（sent_bytes/t_last/
