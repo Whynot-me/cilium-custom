@@ -23,12 +23,12 @@ func ps(request, limit, observed, backlog, currentEff uint64) PodState {
 func defaultAllocParams(capacity uint64) AllocParams {
 	return AllocParams{
 		Capacity:       capacity,
-		BestEffortPct:  5,                 // 5% floor for best-effort
-		Alpha:          50,                // 0.50 slow step (percent)
-		AlphaUp:        100,               // 1.0 fast ramp (percent)
-		ReclaimCycles:  2,                 // N=2 cycle hard reclaim bound
-		SaturatedPct:   90,                // beta: observed >= 90% of eff
-		BacklogThreshN: 1,                 // backlog threshold (ns), >0 means throttled
+		BestEffortPct:  5,   // 5% floor for best-effort
+		Alpha:          50,  // 0.50 slow step (percent)
+		AlphaUp:        100, // 1.0 fast ramp (percent)
+		ReclaimCycles:  2,   // N=2 cycle hard reclaim bound
+		SaturatedPct:   90,  // beta: observed >= 90% of eff
+		BacklogThreshN: 1,   // backlog threshold (ns), >0 means throttled
 	}
 }
 
@@ -256,7 +256,7 @@ func TestAlloc_ManagedEffAlwaysPositive(t *testing.T) {
 	p := defaultAllocParams(1000)
 	pods := []PodState{
 		ps(1000, 1000, 1000, 200, 1000), // request pod consuming all of C
-		ps(0, 1000, 1000, 200, 10),       // best-effort under full preemption
+		ps(0, 1000, 1000, 200, 10),      // best-effort under full preemption
 	}
 	out := AllocateEffBps(pods, p)
 	for i, v := range out {
@@ -265,4 +265,3 @@ func TestAlloc_ManagedEffAlwaysPositive(t *testing.T) {
 		}
 	}
 }
-

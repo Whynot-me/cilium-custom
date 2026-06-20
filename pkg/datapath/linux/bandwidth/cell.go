@@ -20,6 +20,7 @@ import (
 	"github.com/cilium/cilium/pkg/datapath/tables"
 	"github.com/cilium/cilium/pkg/datapath/types"
 	"github.com/cilium/cilium/pkg/maps/bwmap"
+	"github.com/cilium/cilium/pkg/metrics"
 	"github.com/cilium/cilium/pkg/option"
 )
 
@@ -29,6 +30,7 @@ var Cell = cell.Module(
 
 	cell.Config(types.DefaultBandwidthConfig),
 	cell.Provide(newBandwidthManager),
+	metrics.Metric(newControllerMetrics),
 
 	cell.ProvidePrivate(
 		tables.NewBandwidthQDiscTable, // RWTable[*BandwidthQDisc]

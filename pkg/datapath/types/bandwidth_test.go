@@ -15,6 +15,19 @@ func TestBandwidthConfigRequestDefaults(t *testing.T) {
 	if c.NodeBandwidthFraction <= 0 || c.NodeBandwidthFraction > 1 {
 		t.Errorf("NodeBandwidthFraction 默认应在 (0,1]，got %v", c.NodeBandwidthFraction)
 	}
+	// 收敛参数默认值应落在各自合法区间内。
+	if c.ConvergeAlphaPct <= 0 || c.ConvergeAlphaPct > 100 {
+		t.Errorf("ConvergeAlphaPct 默认应在 (0,100]，got %d", c.ConvergeAlphaPct)
+	}
+	if c.ConvergeAlphaUpPct <= 0 || c.ConvergeAlphaUpPct > 100 {
+		t.Errorf("ConvergeAlphaUpPct 默认应在 (0,100]，got %d", c.ConvergeAlphaUpPct)
+	}
+	if c.ReclaimCycles == 0 {
+		t.Errorf("ReclaimCycles 默认应 >= 1")
+	}
+	if c.SaturatedPct == 0 || c.SaturatedPct > 100 {
+		t.Errorf("SaturatedPct 默认应在 (0,100]，got %d", c.SaturatedPct)
+	}
 }
 
 // TestBandwidthConfigValidate 验证参数边界校验。
@@ -33,6 +46,13 @@ func TestBandwidthConfigValidate(t *testing.T) {
 		{"周期100ms有效", func(c *BandwidthConfig) { c.BandwidthControlPeriodMS = 100 }, false},
 		{"周期1000ms有效", func(c *BandwidthConfig) { c.BandwidthControlPeriodMS = 1000 }, false},
 		{"地板百分比>100无效", func(c *BandwidthConfig) { c.BestEffortFloorPct = 150 }, true},
+		{"alpha 为0无效", func(c *BandwidthConfig) { c.ConvergeAlphaPct = 0 }, true},
+		{"alpha>100无效", func(c *BandwidthConfig) { c.ConvergeAlphaPct = 101 }, true},
+		{"alphaUp 为0无效", func(c *BandwidthConfig) { c.ConvergeAlphaUpPct = 0 }, true},
+		{"alphaUp>100无效", func(c *BandwidthConfig) { c.ConvergeAlphaUpPct = 101 }, true},
+		{"reclaimCycles 为0无效", func(c *BandwidthConfig) { c.ReclaimCycles = 0 }, true},
+		{"saturatedPct 为0无效", func(c *BandwidthConfig) { c.SaturatedPct = 0 }, true},
+		{"saturatedPct>100无效", func(c *BandwidthConfig) { c.SaturatedPct = 101 }, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

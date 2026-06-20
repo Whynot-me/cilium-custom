@@ -27,7 +27,7 @@ func TestRunControlCycle_ProducesEffBps(t *testing.T) {
 	ctrl.prevBytes[2] = 5_000_000 // 该 pod 下面会"回退"
 
 	samples := []cycleSample{
-		{epID: 1, request: 0, limit: 1000, sentBytes: 200, backlogNS: 100, currEff: 200}, // best-effort 想要更多
+		{epID: 1, request: 0, limit: 1000, sentBytes: 200, backlogNS: 100, currEff: 200},  // best-effort 想要更多
 		{epID: 2, request: 300, limit: 800, sentBytes: 1_000, backlogNS: 0, currEff: 400}, // 计数回退(cur<prev)
 	}
 

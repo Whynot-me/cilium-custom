@@ -35,17 +35,17 @@ func monotonicNowNS() uint64 {
 	return uint64(ts.Sec)*1_000_000_000 + uint64(ts.Nsec)
 }
 
-
 // controllerParams 是节点带宽控制器周期循环的依赖。
 type controllerParams struct {
 	cell.In
 
-	Log       *slog.Logger
-	Config    types.BandwidthConfig
-	DB        *statedb.DB
-	EdtTable  statedb.RWTable[bwmap.Edt]
-	Devices   statedb.Table[*tables.Device]
-	Jobs      job.Group
+	Log      *slog.Logger
+	Config   types.BandwidthConfig
+	DB       *statedb.DB
+	EdtTable statedb.RWTable[bwmap.Edt]
+	Devices  statedb.Table[*tables.Device]
+	Jobs     job.Group
+	Metrics  controllerMetrics
 }
 
 // bandwidthController 在每个控制周期观测每 pod 实际速率、计算 eff_bps、
@@ -83,10 +83,12 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 	devs := c.selectedDeviceNames()
 	capacity, err := computeNodeCapacity(devs, c.p.Config.NodeBandwidthFraction, c.read)
 	if err != nil {
+		c.p.Metrics.ProbeFailures.Inc()
 		c.p.Log.Warn("无法探测节点链路速率，本周期跳过动态带宽分配，保持纯 limit 行为",
 			logfields.Error, err)
 		return nil
 	}
+	c.p.Metrics.NodeCapacity.Set(float64(capacity))
 
 	// 2. 从 cilium_throttle map 读取每个 entry 的观测值（sent_bytes/t_last/
 	//    eff_bps）。键是 EdtId(endpoint aggregate id)。
@@ -112,6 +114,7 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 		}
 	}); err != nil {
 		// dump 失败时 observed 为空，全部 pod 本周期退化为无观测；记录告警。
+		c.p.Metrics.CycleErrors.Inc()
 		c.p.Log.Warn("读取 cilium_throttle map 失败，本周期观测缺失", logfields.Error, err)
 	}
 
@@ -130,18 +133,20 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 		})
 	}
 	if len(inputs) == 0 {
+		c.p.Metrics.ManagedPods.Set(0)
 		return nil
 	}
+	c.p.Metrics.ManagedPods.Set(float64(len(inputs)))
 
-	// 4. 跑算法。
+	// 4. 跑算法。收敛参数全部来自可配置项，便于现场调优。
 	params := AllocParams{
 		Capacity:       capacity,
 		BestEffortPct:  uint64(c.p.Config.BestEffortFloorPct),
-		Alpha:          50,
-		AlphaUp:        100,
-		ReclaimCycles:  2,
-		SaturatedPct:   90,
-		BacklogThreshN: 1,
+		Alpha:          uint64(c.p.Config.ConvergeAlphaPct),
+		AlphaUp:        uint64(c.p.Config.ConvergeAlphaUpPct),
+		ReclaimCycles:  uint64(c.p.Config.ReclaimCycles),
+		SaturatedPct:   uint64(c.p.Config.SaturatedPct),
+		BacklogThreshN: 0,
 	}
 	effs := c.rc.runCycle(inputs, params, c.p.Config.BandwidthControlPeriodMS)
 
@@ -160,13 +165,16 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 		obj.Status = reconciler.StatusPending()
 		if _, _, err := c.p.EdtTable.Insert(wtxn, obj); err != nil {
 			c.p.Log.Warn("写回 eff_bps 失败", logfields.Error, err, logfields.EndpointID, epID)
+			continue
 		}
+		c.p.Metrics.EffBpsWrites.Inc()
 	}
 	return nil
 }
 
 // selectedDeviceNames 返回被选作 egress 出口的设备名列表。
-func (c *bandwidthController) selectedDeviceNames() []string {	txn := c.p.DB.ReadTxn()
+func (c *bandwidthController) selectedDeviceNames() []string {
+	txn := c.p.DB.ReadTxn()
 	var names []string
 	for d := range c.p.Devices.All(txn) {
 		if d.Selected {

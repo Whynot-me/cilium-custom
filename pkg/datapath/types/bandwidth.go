@@ -22,6 +22,14 @@ const (
 	BandwidthControlPeriodMSFlag = "bandwidth-control-period-ms"
 	// BestEffortFloorPctFlag 是预留给 best-effort pod 的节点带宽百分比。
 	BestEffortFloorPctFlag = "bandwidth-best-effort-floor-percent"
+	// ConvergeAlphaPctFlag 慢步长 EMA 系数（百分比）。
+	ConvergeAlphaPctFlag = "bandwidth-converge-alpha-percent"
+	// ConvergeAlphaUpPctFlag 快升步长 EMA 系数（百分比）。
+	ConvergeAlphaUpPctFlag = "bandwidth-converge-alpha-up-percent"
+	// ReclaimCyclesFlag 保 request 收回的周期上界。
+	ReclaimCyclesFlag = "bandwidth-reclaim-cycles"
+	// SaturatedPctFlag 饱和率阈值 β（百分比）。
+	SaturatedPctFlag = "bandwidth-saturated-percent"
 )
 
 type BandwidthConfig struct {
@@ -43,6 +51,21 @@ type BandwidthConfig struct {
 
 	// BestEffortFloorPct 是预留给 best-effort pod 的节点带宽百分比（0–100）。
 	BestEffortFloorPct int
+
+	// ConvergeAlphaPct 是慢步长 EMA 系数（百分比，1–100），用于争用/再平衡时
+	// 平滑调整 eff_bps。
+	ConvergeAlphaPct int
+
+	// ConvergeAlphaUpPct 是快升步长 EMA 系数（百分比，1–100），用于节点有真实
+	// 空余（冷启动）时快速拉升 eff_bps。
+	ConvergeAlphaUpPct int
+
+	// ReclaimCycles 是保 request 收回的周期上界（>=1）。
+	ReclaimCycles int
+
+	// SaturatedPct 是饱和率阈值 β（百分比，1–100）：observed >= β%·eff 视为
+	// 饱和（需求判定的辅助信号）。
+	SaturatedPct int
 }
 
 func (def BandwidthConfig) Flags(flags *pflag.FlagSet) {
@@ -52,6 +75,10 @@ func (def BandwidthConfig) Flags(flags *pflag.FlagSet) {
 	flags.Float64(NodeBandwidthFractionFlag, def.NodeBandwidthFraction, "Fraction (0,1] of the detected NIC link speed usable as the node's assignable egress bandwidth")
 	flags.Int(BandwidthControlPeriodMSFlag, def.BandwidthControlPeriodMS, "Node bandwidth controller period in milliseconds (100-1000)")
 	flags.Int(BestEffortFloorPctFlag, def.BestEffortFloorPct, "Percent of node bandwidth reserved as a floor for best-effort pods")
+	flags.Int(ConvergeAlphaPctFlag, def.ConvergeAlphaPct, "EMA slow-step percent (1-100) used when adjusting eff_bps under contention")
+	flags.Int(ConvergeAlphaUpPctFlag, def.ConvergeAlphaUpPct, "EMA fast-ramp percent (1-100) used when the node has spare capacity")
+	flags.Int(ReclaimCyclesFlag, def.ReclaimCycles, "Upper bound in cycles for reclaiming bandwidth to protect a request")
+	flags.Int(SaturatedPctFlag, def.SaturatedPct, "Saturation threshold percent (1-100): observed >= pct*eff_bps counts as wanting more")
 }
 
 // Validate 校验 request 特性相关配置项的取值范围。仅在 EnableBandwidthRequest
@@ -69,6 +96,18 @@ func (c BandwidthConfig) Validate() error {
 	if c.BestEffortFloorPct < 0 || c.BestEffortFloorPct > 100 {
 		return fmt.Errorf("--%s must be in [0,100], got %d", BestEffortFloorPctFlag, c.BestEffortFloorPct)
 	}
+	if c.ConvergeAlphaPct < 1 || c.ConvergeAlphaPct > 100 {
+		return fmt.Errorf("--%s must be in [1,100], got %d", ConvergeAlphaPctFlag, c.ConvergeAlphaPct)
+	}
+	if c.ConvergeAlphaUpPct < 1 || c.ConvergeAlphaUpPct > 100 {
+		return fmt.Errorf("--%s must be in [1,100], got %d", ConvergeAlphaUpPctFlag, c.ConvergeAlphaUpPct)
+	}
+	if c.ReclaimCycles < 1 {
+		return fmt.Errorf("--%s must be >= 1, got %d", ReclaimCyclesFlag, c.ReclaimCycles)
+	}
+	if c.SaturatedPct < 1 || c.SaturatedPct > 100 {
+		return fmt.Errorf("--%s must be in [1,100], got %d", SaturatedPctFlag, c.SaturatedPct)
+	}
 	return nil
 }
 
@@ -80,6 +119,10 @@ var DefaultBandwidthConfig = BandwidthConfig{
 	NodeBandwidthFraction:    0.9,
 	BandwidthControlPeriodMS: 200,
 	BestEffortFloorPct:       5,
+	ConvergeAlphaPct:         50,
+	ConvergeAlphaUpPct:       100,
+	ReclaimCycles:            2,
+	SaturatedPct:             90,
 }
 
 type BandwidthManager interface {
