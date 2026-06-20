@@ -30,10 +30,11 @@ func TestEdtInfoDynamicFields(t *testing.T) {
 		name      string
 		alignTag  string
 		fieldType reflect.Kind
+		offset    uintptr
 	}{
-		{"EffBps", "eff_bps", reflect.Uint64},
-		{"Request", "request", reflect.Uint64},
-		{"SentBytes", "sent_bytes", reflect.Uint64},
+		{"EffBps", "eff_bps", reflect.Uint64, 32},
+		{"Request", "request", reflect.Uint64, 40},
+		{"SentBytes", "sent_bytes", reflect.Uint64, 48},
 	}
 
 	for _, w := range want {
@@ -47,6 +48,11 @@ func TestEdtInfoDynamicFields(t *testing.T) {
 		}
 		if got := f.Tag.Get("align"); got != w.alignTag {
 			t.Errorf("EdtInfo.%s align tag = %q, want %q", w.name, got, w.alignTag)
+		}
+		// Offset must match the BPF-side struct edt_info layout exactly, so
+		// that name+size checks alone cannot mask a misplaced field.
+		if f.Offset != w.offset {
+			t.Errorf("EdtInfo.%s offset = %d, want %d", w.name, f.Offset, w.offset)
 		}
 	}
 }

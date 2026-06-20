@@ -358,9 +358,14 @@ struct edt_info {
 	__u64		t_horizon_drop;
 	__u32		prio;
 	__u32		pad_32;
-	__u64		eff_bps;
-	__u64		request;
-	__u64		sent_bytes;
+	/* The three fields below replace the former pad[3]; total size stays
+	 * 56 bytes so the cilium_throttle map value layout is unchanged.
+	 */
+	__u64		eff_bps;	/* effective ceiling from the bw controller;
+					 * 0 == unmanaged, datapath falls back to bps
+					 */
+	__u64		request;	/* minimum guaranteed rate (bytes/sec) */
+	__u64		sent_bytes;	/* cumulative bytes, for rate observation */
 };
 
 struct remote_endpoint_info {
