@@ -4,10 +4,10 @@
 
 ## 1. 数据结构扩展与对齐
 
-- [ ] 1.1 在 `bpf/lib/common.h` 的 `struct edt_info` 中复用 pad 空间新增 `eff_bps`、`request`、`sent_bytes` 字段，保持 entry 总大小不变
-- [ ] 1.2 在 `pkg/maps/bwmap/bwmap.go` 的 `EdtInfo` 同步新增对应字段（align tag 与 C 一致）
-- [ ] 1.3 更新 `pkg/datapath/alignchecker` 使 Go↔C 结构对齐校验通过
-- [ ] 1.4 运行 alignchecker 测试验证结构对齐
+- [x] 1.1 在 `bpf/lib/common.h` 的 `struct edt_info` 中复用 pad 空间新增 `eff_bps`、`request`、`sent_bytes` 字段，保持 entry 总大小不变
+- [x] 1.2 在 `pkg/maps/bwmap/bwmap.go` 的 `EdtInfo` 同步新增对应字段（align tag 与 C 一致）
+- [x] 1.3 更新 `pkg/datapath/alignchecker` 使 Go↔C 结构对齐校验通过
+- [x] 1.4 运行 alignchecker 测试验证结构对齐
 
 ## 2. 数据面整形与计数
 
