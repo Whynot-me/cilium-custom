@@ -147,7 +147,7 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 		inputs = append(inputs, cycleInput{
 			epID:       e.EndpointID,
 			request:    e.Request,
-			limit:      e.BytesPerSecond,
+			limit:      effectiveLimit(e.BytesPerSecond, capacity),
 			sentBytes:  o.sentBytes,
 			backlogNS:  o.tLast,
 			currentEff: o.effBps,
@@ -203,4 +203,14 @@ func (c *bandwidthController) selectedDeviceNames() []string {
 		}
 	}
 	return names
+}
+
+// effectiveLimit 返回 pod 参与分配时的有效 limit。未配 limit（bps==0，egress
+// 注解为空）时 spec 规定 limit 视为节点可分配带宽 capacity(C)，否则配了 request
+// 不配 limit 的 pod 会被算法 clamp 到 limit=0、request 失效。已配 limit 时原样返回。
+func effectiveLimit(bps, capacity uint64) uint64 {
+	if bps == 0 {
+		return capacity
+	}
+	return bps
 }

@@ -66,3 +66,50 @@ func samplesToInput(ss []cycleSample) []cycleInput {
 	}
 	return out
 }
+
+// TestEffectiveLimit 验证未配 limit（bps==0）时 limit 视为节点容量 C，
+// 已配 limit 时原样返回。对应 spec「pod 仅配置 request 未配置 limit」场景。
+func TestEffectiveLimit(t *testing.T) {
+	const capacity = 1_000_000
+	if got := effectiveLimit(0, capacity); got != capacity {
+		t.Errorf("effectiveLimit(0, C) = %d, want %d (未配 limit 视为 C)", got, capacity)
+	}
+	if got := effectiveLimit(800, capacity); got != 800 {
+		t.Errorf("effectiveLimit(800, C) = %d, want 800 (已配 limit 原样)", got)
+	}
+}
+
+// TestAlloc_RequestWithoutLimitHonoredAtCapacity 验证配了 request 但未配 limit
+// （limit 经 effectiveLimit 设为 C）的 pod，其 eff_bps 不被 clamp 到 0，而能
+// 拿到至少 request 的保证。这是 limit==0 边界与 request 通路的联合验收。
+func TestAlloc_RequestWithoutLimitHonoredAtCapacity(t *testing.T) {
+	const capacity = 1_000_000
+	pods := []PodState{
+		{Request: 300_000, Limit: effectiveLimit(0, capacity), Observed: 0, BacklogNS: 2_000_000, CurrentEff: 0},
+	}
+	pr := AllocParams{
+		Capacity: capacity, BestEffortPct: 5, Alpha: 50, AlphaUp: 100,
+		ReclaimCycles: 2, SaturatedPct: 90, BacklogThreshN: 1_000_000,
+	}
+	out := AllocateEffBps(pods, pr)
+	if out[0] < 300_000 {
+		t.Fatalf("配 request 不配 limit 的 pod 应至少拿到 request 300000，got %d", out[0])
+	}
+	if out[0] > capacity {
+		t.Fatalf("eff_bps %d 不应超过 capacity %d", out[0], capacity)
+	}
+}
+
+// TestWantsMore_BacklogThreshold 验证 backlog 阈值作为主信号生效：
+// backlog 低于阈值不触发，高于阈值触发想要更多。
+func TestWantsMore_BacklogThreshold(t *testing.T) {
+	pr := AllocParams{BacklogThreshN: 1_000_000, SaturatedPct: 90}
+	below := PodState{BacklogNS: 500_000, CurrentEff: 1000, Observed: 0}
+	if below.wantsMore(pr) {
+		t.Errorf("backlog 500000 < 阈值 1000000，不应判定想要更多")
+	}
+	above := PodState{BacklogNS: 1_500_000, CurrentEff: 1000, Observed: 0}
+	if !above.wantsMore(pr) {
+		t.Errorf("backlog 1500000 > 阈值 1000000，应判定想要更多")
+	}
+}

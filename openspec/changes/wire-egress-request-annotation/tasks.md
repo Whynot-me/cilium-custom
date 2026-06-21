@@ -24,7 +24,7 @@
 
 ## 4. 测试与验证
 
-- [ ] 4.1 单测：request 注解解析（合法值、非法值降级、缺失为 0）
-- [ ] 4.2 单测：`Edt.Request` 经 `NewEdt`/`UpdateBandwidthLimit` 正确落入 `cilium_throttle` entry（request 非 0）；仅配 limit 时 Request=0 行为同 best-effort
-- [ ] 4.3 单测：backlog flag 解析与范围校验；controller 使用配置值判定 `wantsMore`
-- [ ] 4.4 全量构建 `go build ./...`，跑 `pkg/datapath/linux/bandwidth`、`pkg/maps/bwmap`、`pkg/endpoint`、`pkg/datapath/types`、`pkg/k8s/watchers` 相关测试套件，确认全绿无回归
+- [x] 4.1 单测：request 注解解析（合法值、非法值降级、缺失为 0）
+- [x] 4.2 单测：`Edt.Request` 经 `NewEdt`/`UpdateBandwidthLimit` 正确落入 `cilium_throttle` entry（request 非 0）；仅配 limit 时 Request=0 行为同 best-effort
+- [x] 4.3 单测：backlog flag 解析与范围校验；controller 使用配置值判定 `wantsMore`
+- [x] 4.4 全量构建 `go build ./...`，跑 `pkg/datapath/linux/bandwidth`、`pkg/maps/bwmap`、`pkg/endpoint`、`pkg/datapath/types`、`pkg/k8s/watchers` 相关测试套件，确认全绿无回归
