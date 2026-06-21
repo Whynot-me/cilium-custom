@@ -1,0 +1,920 @@
+---
+title: EDT 带宽 Request 保证 — 控制面/数据面架构与核心算法
+date: 2026-06-21
+status: draft
+---
+
+# EDT 带宽 Request 保证 — 架构与算法
+
+## 总体架构
+
+```
+                          ┌──────────────────────────────────────┐
+                          │            K8s API Server            │
+                          │  pod annotations:                    │
+                          │   kubernetes.io/egress-bandwidth     │
+                          │   bandwidth.cilium.io/egress-request │
+                          └──────────────┬───────────────────────┘
+                                         │ watch
+                                         ▼
+┌──────────────────────────────────────────────────────────────────────────────────────┐
+│                              控制面 (Go)                                              │
+│                                                                                      │
+│  pkg/k8s/watchers/pod.go                                                             │
+│    annoChangedBandwidth ─── 检测注解变更                                              │
+│         │                                                                           │
+│         ▼                                                                           │
+│  pkg/endpoint/policy.go                                                             │
+│    UpdateBandwidthPolicy(bwm, egress, request, prio)                                │
+│         │                                                                           │
+│         ▼                                                                           │
+│  pkg/endpoint/events.go                                                             │
+│    EndpointPolicyBandwidthEvent.Handle()                                            │
+│      → GetBytesPerSec() 解析 request 注解 (bytes/sec)                                │
+│      → UpdateBandwidthLimit(epID, bps, requestBps, prio)                            │
+│         │                                                                           │
+│         ▼                                                                           │
+│  pkg/datapath/linux/bandwidth/bandwidth.go                                          │
+│    manager.UpdateBandwidthLimit()                                                   │
+│      → NewEdt(epID, bps, request, prio) 插入 statedb Table[Edt]                     │
+│         │                                                                           │
+│    ┌────┴──────────────────────────────┐                                            │
+│    │  Table[Edt] (statedb RWTable)     │                                            │
+│    │  Fields: EndpointID               │                                            │
+│    │          BytesPerSecond (limit)   │                                            │
+│    │          Request                  │  <── 控制面的"配置"层                       │
+│    │          EffBps                   │  <── 控制面的"算法输出"层                    │
+│    │          Prio / TimeHorizonDrop   │                                            │
+│    │          Status (reconciler)      │                                            │
+│    │          tLast / sentBytes        │  (包内传递, 不存 statedb)                   │
+│    └────┬──────────────────────────────┘                                            │
+│         │                                                                           │
+│    ┌────┴──────────────────────────────┐                                            │
+│    │  reconciler (statedb → BPF map)   │                                            │
+│    │  ops: throttleOps                 │                                            │
+│    │    → read-modify-write 保护数据面字段                                           │
+│    │    → 保留 tLast, sentBytes 不覆盖                                               │
+│    └────┬──────────────────────────────┘                                            │
+│         │                                                                           │
+│    ┌────┴──────────────────────────────┐                                            │
+│    │  bandwidthController (周期循环)   │                                            │
+│    │  每个周期:                        │                                            │
+│    │    Step 1: 探测 C (sysfs link speed × fraction)                                │
+│    │    Step 2: Dump BPF map 读数      │                                            │
+│    │    Step 3: 读 Edt Table 配参数     │                                            │
+│    │    Step 4: sampleRate → 算速率     │                                            │
+│    │    Step 5: AllocateEffBps → 算法   │                                            │
+│    │    Step 6: 写回 EffBps → Edt Table │                                            │
+│    └────────────────────────────────────┘                                            │
+│                                                                                      │
+│  交互的唯一媒介: cilium_throttle BPF map (Hash, key=edt_id, value=edt_info, 56B)     │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+                                        │
+                 BPF Map ───────────────┤
+                                        │
+                                        ▼
+┌──────────────────────────────────────────────────────────────────────────────────────┐
+│                              数据面 (BPF C)                                          │
+│                                                                                      │
+│  bpf/lib/edt.h: edt_sched_departure(ctx, proto)                                     │
+│                                                                                      │
+│  ┌─ 1. edt_get_aggregate(ctx) → aggregate id (16 bit, 取自 queue_mapping)            │
+│  ├─ 2. map_lookup_elem(THROTTLE_MAP, &aggregate) → info (edt_info *)                 │
+│  ├─ 3. rate = info->eff_bps ? : info->bps                                            │
+│  │        ├─ eff_bps > 0 → 使用控制器的动态天花板                                     │
+│  │        └─ eff_bps == 0 → 回退静态 limit (兼容未托管 entry)                         │
+│  ├─ 4. if (!rate) goto out           ← rate=0 → 不限速, 直接放行                     │
+│  ├─ 5. EDT 整形:                                                                     │
+│  │      now = ktime_get_ns()         ← CLOCK_MONOTONIC                               │
+│  │      delay = len × NSEC_PER_SEC / rate                                            │
+│  │      t_next = t_last + delay                                                      │
+│  │      if t_next ≤ now → 不整形, t_last=now                                          │
+│  │      elif t_next - now > horizon → CTX_ACT_DROP (丢包)                            │
+│  │      else → ctx->tstamp = t_next, t_last = t_next                                 │
+│  └─ 6. out: 累加计数 + 设 prio                                                       │
+│         __sync_fetch_and_add(&info->sent_bytes, ctx_wire_len(ctx))                   │
+│         if info->prio → ctx->priority = info->prio - 1                               │
+│         return CTX_ACT_OK                                                            │
+│                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+## 数据面：EDT 整形与计数器维护
+
+### 2.1 edt_sched_departure 算法
+
+每包在 egress 路径上调用，决定是否放行以及是否整形。
+
+```
+输入: ctx (skb), proto (L3 协议)
+输出: CTX_ACT_OK (放行) 或 CTX_ACT_DROP (丢弃)
+
+算法:
+  1. 从 ctx->queue_mapping 取出之前存入的 aggregate id (16 bit)
+  2. 查 THROTTLE_MAP → edt_info
+
+  3. 确定整形速率:
+     rate = info->eff_bps           // 控制面写回的动态天花板
+          ?: info->bps              // eff_bps=0 → 回退静态 limit
+
+  4. rate == 0 → 不限速, 直接跳 out
+
+  5. 算出 departure time:
+     now = ktime_get_ns()           // CLOCK_MONOTONIC, 与控制面同源
+     delay = wire_len × NSEC_PER_SEC / rate
+     t_next = info->t_last + delay
+
+     if t_next ≤ now:
+       // 包无需等待, 更新 t_last 并放行
+       info->t_last = now
+     else:
+       // 包需要被推到未来
+       if t_next - now > info->t_horizon_drop:
+         return CTX_ACT_DROP        // 超过 drop horizon, 丢包
+       info->t_last = t_next
+       ctx->tstamp = t_next         // 通知 FQ qdisc 延迟发送
+
+  6. out:
+     sent_bytes += wire_len         // 原子累加
+     if prio != 0: ctx->priority = prio - 1
+     return CTX_ACT_OK
+```
+
+### 2.2 edt_info 结构（map value, 56B）
+
+| 偏移 | 字段 | 大小 | 所属 | 说明 |
+|------|------|------|------|------|
+| 0 | bps | u64 | 控制面 | 静态 limit |
+| 8 | t_last | u64 | **数据面** | EDT 上次 departure 时间戳 |
+| 16 | t_horizon_drop | u64 | 控制面 | drop horizon |
+| 24 | prio | u32 | 控制面 | 优先级 |
+| 28 | pad_32 | u32 | — | 保留对齐 |
+| 32 | **eff_bps** | u64 | 控制面写 | 有效天花板（动态），0=未托管 |
+| 40 | **request** | u64 | 控制面写 | 最小保证速率 |
+| 48 | **sent_bytes** | u64 | **数据面写** | 累计发送字节计数器 |
+
+`t_last` 和 `sent_bytes` 由数据面独占读写，控制面通过 `throttleOps` 的 read-modify-write 保证永远不覆盖这两个字段。
+
+## 控制面：配置传递链
+
+### 3.1 注解 → statedb
+
+```
+K8s pod annotations:
+  kubernetes.io/egress-bandwidth      → BytesPerSecond (limit)
+  bandwidth.cilium.io/egress-request  → Request (最小保证)
+
+传递链:
+  pod.go (k8s watcher)
+    → 检测 annoChangedBandwidth (含 request 注解)
+    → Endpoint.UpdateBandwidthPolicy(bwm, egress, request, prio)
+       (pkg/endpoint/policy.go)
+    → 构造 EndpointPolicyBandwidthEvent (pkg/endpoint/events.go)
+       → 新增 bandwidthRequest 字段
+    → handler:
+       → requestBps = GetBytesPerSec(annotation)       // resource.ParseQuantity
+       → UpdateBandwidthLimit(epID, bps, requestBps, prio)
+          (pkg/datapath/linux/bandwidth/bandwidth.go)
+       → manager.UpdateBandwidthLimit:
+          → NewEdt(epID, bps, request, prio)            // 构造 Edt
+          → EdtTable.Insert(txn, edt)                   // 插入 statedb
+```
+
+### 3.2 statedb → BPF map (reconciler)
+
+```
+stateDb Table[Edt] (RWTable)
+  │
+  ├─ BinaryKey()   → EdtId{id}       (key 序列化)
+  ├─ BinaryValue() → edtInfoFromEdt() (value 序列化)
+  │
+  └─ reconciler 检测 Status=Pending 的 entry
+       │
+       ▼
+     throttleOps.Update()
+       ├─ Lookup BPF map 当前值
+       ├─ 读取 info->tLast, info->sentBytes (数据面字段)
+       ├─ entry = entry.withDatapathFields(tLast, sentBytes)
+       └─ 写入 BPF map (保留数据面字段, 只覆盖控制面字段)
+```
+
+这是**控制面写回的唯一路径**。控制器只管更新 `Table[Edt].EffBps`，reconciler 异步负责落地到 BPF map。
+
+## 控制面：周期控制器
+
+### 4.1 reconcileCycle 完整流程
+
+启动条件：`EnableBandwidthManager && EnableBandwidthRequest`
+
+```
+周期 (默认为 BandwidthControlPeriodMS = 200ms):
+  ┌─────────────────────────────────────────────────────────┐
+  │ reconcileCycle(ctx)                                     │
+  │                                                         │
+  │ Step 1. 探测 C                                          │
+  │   devs = selectedDeviceNames()                          │
+  │     从 Devices table 取 Selected=true 的设备名           │
+  │   capacity = computeNodeCapacity(devs, fraction, read)  │
+  │     for each dev:                                       │
+  │       mbps = read(/sys/class/net/<dev>/speed)           │
+  │       totalMbps += mbps (多设备求和)                     │
+  │     C = totalMbps × 1_000_000 / 8 × fraction            │
+  │        (Mbps → bytes/sec × 系数 k∈(0,1], 默认0.9)       │
+  │   失败 → 跳过本周期, 保持纯 limit, 告警日志               │
+  │                                                         │
+  │ Step 2. 从 BPF map 读观测值                              │
+  │   ThrottleMap().DumpWithCallback(func(k, v) {          │
+  │     observed[epID] = {                                  │
+  │       sentBytes: info->SentBytes,                       │
+  │       tLast:     info->TimeLast - now (backlog),        │
+  │       effBps:    info->EffBps                           │
+  │     }                                                   │
+  │   })                                                    │
+  │   now = monotonicNowNS() (CLOCK_MONOTONIC)              │
+  │                                                         │
+  │ Step 3. 读 Edt Table, 组装输入                           │
+  │   for each e in EdtTable.All(txn):                      │
+  │     limit = effectiveLimit(e.BytesPerSecond, capacity)  │
+  │     // limit==0 → C (未配限速视为节点容量)               │
+  │     input[i] = cycleInput{                              │
+  │       epID, request, limit,                             │
+  │       sentBytes: o.sentBytes,                           │
+  │       backlogNS: o.tLast,                               │
+  │       currentEff: o.effBps                              │
+  │     }                                                   │
+  │                                                         │
+  │ Step 4. 跑算法                                           │
+  │   effs = runCycle(inputs, allocParams, periodMS)        │
+  │     → 见第 5 节                                          │
+  │                                                         │
+  │ Step 5. 写回 Edt Table                                  │
+  │   for epID, eff in effs:                                │
+  │     obj, found = EdtTable.Get(wtxn, epID)               │
+  │     if !found: continue                                 │
+  │     if obj.EffBps == eff: continue (skip)               │
+  │     obj.EffBps = eff                                    │
+  │     obj.Status = reconciler.StatusPending()              │
+  │     EdtTable.Insert(wtxn, obj)                           │
+  └─────────────────────────────────────────────────────────┘
+```
+
+### 4.2 日志退避策略 (probeLogDecision)
+
+C 探测连续失败时使用状态机控制日志频率，避免刷屏：
+
+```
+probeOK 初始 = true (视为"上次成功")
+
+周期判定:
+  失败 && prevOK=true  → 首次失败 → Warn + 记录
+  失败 && prevOK=false → 连续失败 → 不记录 (metric 持续计数)
+  成功 && prevOK=false → 恢复 → Info
+```
+
+## 核心分配算法
+
+### 5.1 输入定义
+
+**每 pod 输入** (`PodState`, [controller_alloc.go:14](/pkg/datapath/linux/bandwidth/controller_alloc.go#L14)):
+
+| 字段 | 类型 | 来源 | 说明 |
+|------|------|------|------|
+| `Request` | u64 | 注解 | 最小保证 (0=best-effort) |
+| `Limit` | u64 | 注解→`effectiveLimit` | 速率天花板 (未配=C) |
+| `Observed` | u64 | `sampleRate` | 本周期的实际发送速率 |
+| `BacklogNS` | u64 | 数据面 `t_last - now` | EDT 积压 (需求信号) |
+| `CurrentEff` | u64 | 上一周期写入的 EffBps | 收敛起点, 0=新 pod |
+| `RateUnavailable` | bool | `sampleRate` | 本周期速率不可信 |
+
+**全局参数** (`AllocParams`, [controller_alloc.go:37](/pkg/datapath/linux/bandwidth/controller_alloc.go#L37)):
+
+| 字段 | 默认 | 说明 |
+|------|------|------|
+| `Capacity` (C) | sysfs×k | 节点可分配带宽 (bytes/sec) |
+| `BestEffortPct` | 5 | best-effort 地板百分比 |
+| `Alpha` | 50 | 慢步长 EMA (争用/再平衡) |
+| `AlphaUp` | 100 | 快步长 EMA (冷启动) |
+| `ReclaimCycles` | 2 | 保 request 收回的周期上界 |
+| `SaturatedPct` (β) | 90 | 饱和率阈值 (辅助需求信号) |
+| `BacklogThreshN` | 1,000,000 (1ms) | 需求判定主信号阈值 (ns) |
+
+### 5.2 sampleRate — 速率采样 ([controller_sample.go](/pkg/datapath/linux/bandwidth/controller_sample.go))
+
+```
+sampleRate(prev, cur uint64, periodMS int) → (rate uint64, ok bool)
+
+if cur < prev:      // 计数器重置 / entry 重建
+    return 0, false // 本周期速率不可用
+if periodMS ≤ 0:
+    return 0, false
+delta = cur - prev
+rate = delta × 1000 / periodMS    // bytes/sec
+return rate, true
+```
+
+### 5.3 wantsMore — 需求判定 ([controller_alloc.go:64](/pkg/datapath/linux/bandwidth/controller_alloc.go#L64))
+
+```
+需求判定 = 主信号 OR 辅信号
+
+主信号 (EDT 积压):
+  BacklogNS > BacklogThreshN
+  → 数据面正在被当前 eff_bps 限速 (t_last 被推到 now + delay)
+
+辅信号 (饱和率):
+  CurrentEff > 0 && Observed ≥ CurrentEff × SaturatedPct / 100
+  → pod 已经用到了当前天花板，正在压上限
+
+仅"想要更多"的 pod 参与借用池瓜分；满足型不分。
+```
+
+### 5.4 AllocateEffBps — 完整算法 ([controller_alloc.go:93](/pkg/datapath/linux/bandwidth/controller_alloc.go#L93))
+
+```
+输入: pods []PodState, pr AllocParams
+输出: effs []uint64   (index-aligned, 每个值严格正)
+
+──── Step 1: 下界 lower[i] ────
+
+floorTotal = C × BestEffortPct / 100        // 全局 best-effort 地板
+floorShare = floorTotal / beCount
+floorShare = max(floorShare, 1)              // 至少 1 byte/sec
+
+lower[i] = request[i]  if request[i] > 0    // request pod
+         = floorShare  if request[i] == 0   // best-effort pod
+lower[i] = min(lower[i], limit[i])           // 不超自身 limit
+
+──── 数学含义 ────
+下界:
+  r_i          if request_i > 0
+  ⌊C × p / 100 / be_count⌋   if request_i = 0
+
+保证: Σlower ≤ C  (除非超订, 由外部准入保证)
+保证: lower_i ≥ 1, 所以 eff_bps 永不=0 (数据面不变量)
+
+──── Step 2: 借用池 ────
+
+// 全局余量
+reserved = Σ lower_i
+pool = C - reserved
+
+// 加闲置 request (仅速率有效的 pod)
+for each pod:
+  if request_i > 0 AND !RateUnavailable AND Observed_i < request_i:
+    pool += request_i - Observed_i
+
+pool = max(pool, 0)
+
+──── 数学含义 ────
+borrow_pool = (C - Σlower_i) + Σ max(0, r_i - a_i)
+                                          ^
+                            仅 RateUnavailable=false 的 pod
+
+防止误借: 速率不可用的 pod 的 request 不计入闲置,
+          否则正在满速发送但计数回退的 pod 会被误借。
+
+──── Step 3: 加权目标 ────
+
+totalWeight = Σ wanters的weight_i
+  weight_i = request_i  if request_i > 0
+           = 1           if request_i = 0 (bestEffortWeight)
+
+for each pod:
+  target_i = lower_i
+  if wantsMore_i AND totalWeight > 0:
+    share_i = pool × weight_i / totalWeight      // 128 位 mulDiv
+    target_i = lower_i + share_i
+  target_i = min(target_i, limit_i)               // 封顶 limit
+  target_i = max(target_i, 1)                     // 至少 1
+
+──── 数学含义 ────
+target_i = lower_i + borrow_pool × w_i / Σw_{wants}
+clamp to [max(1, lower_i), limit_i]
+
+按 request_i 加权:
+  request 大的 pod 在争用时借到更多份额
+  best-effort 以 weight=1 参与, 不被完全冻结
+
+──── Step 4: 四象限收敛 ────
+
+hasSurplus = (int64(C) - int64(reserved)) > 0   // 真实空余(不含闲置借用)
+needReclaim = 存在 pod 满足:
+  request_i > 0 AND CurrentEff_i < request_i AND wantsMore_i
+
+for each pod:
+  eff_i = convergeStep(CurrentEff_i, target_i, lower_i,
+                       hasSurplus, needReclaim, pr)
+  eff_i = clamp(eff_i, [lower_i, limit_i])
+  eff_i = max(eff_i, 1)
+
+──── convergeStep 四象限 ────
+
+          │ cur=0 (新pod)  │ target>cur      │ target<cur
+──────────┼────────────────┼─────────────────┼────────────────
+          │ 直接到 target  │ hasSurplus=true │ needReclaim=true
+          │                │ → α_up 快升    │ → 直接到 target
+  行为    │ (冷启动到位)   │                │  (1周期收回)
+          │                │ hasSurplus=false│ needReclaim=false
+          │                │ → α 慢升       │ → α 慢降
+          │                │                │  (再平衡防振荡)
+
+数学:
+  cur=0:           eff = target
+
+  target>cur:
+    α_eff = α_up   if hasSurplus   // 快升, 默认 100%
+          = α      otherwise       // 慢升, 默认 50%
+    step = (target - cur) × α_eff / 100
+    eff  = cur + max(step, 1)
+
+  target<cur:
+    if needReclaim: eff = target   // 保 request, 直接跳到 target
+    else:                          // 再平衡
+      step = (cur - target) × α / 100
+      eff  = cur - max(step, 1)    // 实际实现: 确保 progress
+
+最终 clamp:
+  eff = max(eff, lower_i)   // 不低于下界
+  eff = min(eff, limit_i)   // 不超 limit
+  eff = max(eff, 1)         // 严格正 (数据面不变量)
+```
+
+### 5.5 mulDiv — 128 位防溢出乘法 ([controller_alloc.go:231](/pkg/datapath/linux/bandwidth/controller_alloc.go#L231))
+
+```
+mulDiv(a, b, d) → a × b / d  (128-bit intermediate)
+
+hi, lo = bits.Mul64(a, b)      // a×b 拆成 hi:lo 128 位
+
+if hi == 0:                    // 未溢出, 普通除法
+    return lo / d
+if hi >= d:                    // 防御分支 (不应在正常场景触发)
+    return a / d * b           // lossy fallback
+q, _ = bits.Div64(hi, lo, d)  // 128/64 位除法
+return q
+```
+
+需要 128 位的原因是：100Gbps 节点上 `pool × weight ≈ (1.25e10) × (1.25e10) ≈ 1.56e20 > 2^64 ≈ 1.84e19`。
+
+## 算法场景用例
+
+以下场景演示 `AllocateEffBps` 在不同输入下的完整计算过程。所有场景共用固定参数：
+
+| 参数 | 值 | 说明 |
+|------|-----|------|
+| `Capacity` (C) | 1,000 MB/s | 节点可分配总带宽 |
+| `BestEffortPct` | 5 | best-effort 地板占 C 的 5% = 50 MB/s |
+| `Alpha` | 50 | 慢步长 50% |
+| `AlphaUp` | 100 | 快步长 100% |
+| `SaturatedPct` (β) | 90 | 饱和率阈值 90% |
+| `BacklogThreshN` | 1,000,000 ns (1 ms) | EDT 积压主信号阈值 |
+
+文中数字以 MB/s 为单位（1 MB = 1,000,000 bytes），算法内部以 bytes/sec 计算。
+
+### 场景 1：纯 best-effort 冷启动（地板分发）
+
+两个 best-effort pod 同时上线，无历史流量，所有字段为初始零值。
+
+| Pod | Request | Limit | Observed | BacklogNS | CurrentEff |
+|-----|---------|-------|----------|-----------|------------|
+| A   | 0       | C     | 0        | 0         | 0          |
+| B   | 0       | C     | 0        | 0         | 0          |
+
+**Step 1 下界**
+```
+beCount = 2
+floorTotal = 1,000 × 5% = 50 MB/s
+floorShare = 50 / 2 = 25 MB/s
+lower A = 25 MB/s, lower B = 25 MB/s
+```
+
+**Step 2 借用池**
+```
+reserved = 25 + 25 = 50 MB/s
+pool = 1,000 − 50 = 950 MB/s
+idle: 无 request>0 的 pod, 不添加
+pool = 950 MB/s
+```
+
+**Step 3 加权目标**
+```
+A wantsMore: BacklogNS=0(否), CurrentEff=0(否) → false
+B wantsMore: 同上 → false
+totalWeight = 0 (无 wanters)
+target A = lower A = 25 MB/s
+target B = lower B = 25 MB/s
+```
+
+**Step 4 四象限收敛**
+```
+hasSurplus = 1,000 − 50 = 950 > 0 → true
+needReclaim = false
+
+convergeStep A: cur=0 → eff = target = 25 MB/s  (cold start)
+convergeStep B: cur=0 → eff = target = 25 MB/s
+```
+
+**结果:** `eff = [25, 25]`。两个 be pod 均分地板 25 MB/s。验证了**冷启动 cur=0 一步到位**和**地板均分**行为。
+
+---
+
+### 场景 2：request pod 冷启动 + best-effort 饱和借用
+
+request pod A 新上线；best-effort pod B 已运行并饱和（压到地板上限）。
+
+| Pod | Request | Limit | Observed | BacklogNS | CurrentEff |
+|-----|---------|-------|----------|-----------|------------|
+| A   | 600     | C     | 0        | 0         | 0          |
+| B   | 0       | C     | 25       | 0         | 25         |
+| C   | 0       | C     | 0        | 0         | 25         |
+
+**Step 1 下界**
+```
+beCount = 2
+floorShare = 50 / 2 = 25 MB/s
+lower = [600, 25, 25]
+```
+
+**Step 2 借用池**
+```
+reserved = 600 + 25 + 25 = 650 MB/s
+pool = 1,000 − 650 = 350 MB/s
+
+idle:
+  A: Request=600>0, !RateUnavailable, Observed=0<600 → pool += 600
+  B, C: Request=0, 无 idle 贡献
+pool = 350 + 600 = 950 MB/s
+```
+
+**Step 3 加权目标**
+
+需求判定:
+```
+A: BacklogNS=0(否), CurrentEff=0(否) → false
+B: BacklogNS=0(否), CurrentEff=25>0, Observed=25 ≥ 25×90%=22.5 → true (饱和辅信号)
+C: BacklogNS=0(否), CurrentEff=25>0, Observed=0 ≥ 22.5(否) → false
+```
+
+```
+totalWeight = bestEffortWeight(B) = 1
+
+target A = lower A = 600 MB/s  (非 wanter)
+target B = 25 + 950 × 1 / 1 = 975 MB/s  (clamp to C=1,000 ✓)
+target C = lower C = 25 MB/s   (非 wanter)
+```
+
+**Step 4 四象限收敛**
+```
+hasSurplus = 1,000 − 650 = 350 > 0 → true
+needReclaim = false  (没有 request deficient 且 wants 的 pod)
+
+convergeStep A: cur=0 → eff = 600 MB/s (cold start)
+convergeStep B: cur=25, target=975, target>cur, hasSurplus=true
+  alpha = AlphaUp = 100
+  step = (975−25) × 100/100 = 950
+  eff B = 25 + 950 = 975 MB/s
+convergeStep C: cur=25, target=25=cur → eff = 25 MB/s
+```
+
+**结果:** `eff = [600, 975, 25]`。A 立即获得 600 MB/s request 保证；B 通过饱和辅信号借到几乎全部余量（975）；C 无需求，只保留地板。验证了**冷启动直达 target** 和**饱和辅信号让活跃 be 借走闲置带宽**。
+
+---
+
+### 场景 3：争用 — 借用池加权分配
+
+三个 pod 都有 EDT 积压（BacklogNS > 1ms），争用 50 MB/s 的小池。
+
+| Pod | Request | Limit | Observed | BacklogNS | CurrentEff |
+|-----|---------|-------|----------|-----------|------------|
+| A   | 600     | C     | 600      | 2ms       | 600        |
+| B   | 300     | C     | 300      | 2ms       | 300        |
+| C   | 0       | C     | 20       | 1.5ms     | 50         |
+
+**Step 1 下界**
+```
+beCount = 1 (C)
+floorShare = 50 / 1 = 50 MB/s
+lower = [600, 300, 50]
+```
+
+**Step 2 借用池**
+```
+reserved = 600 + 300 + 50 = 950 MB/s
+pool = 1,000 − 950 = 50 MB/s
+idle: A 600<600 否, B 300<300 否, C request=0 → 无闲置
+pool = 50 MB/s
+```
+
+**Step 3 加权目标**
+
+三个 pod 均有 EDT 积压,全都 wantsMore=true。
+
+```
+totalWeight = 600 + 300 + 1 = 901
+
+target A = 600 + 50 × 600/901 = 600 + 33.3 = 633.3 MB/s
+target B = 300 + 50 × 300/901 = 300 + 16.6 = 316.6 MB/s
+target C = 50 + 50 × 1/901 = 50 + 0.05 ≈ 50.05 MB/s
+```
+
+**Step 4 四象限收敛**
+```
+hasSurplus = 1,000 − 950 = 50 > 0 → true
+needReclaim = false  (A's CurrentEff=600=Request, B's CurrentEff=300=Request)
+
+convergeStep A: cur=600, target=633.3, target>cur, hasSurplus=true
+  alpha = AlphaUp = 100, step = 33.3, eff A = 633.3 MB/s
+convergeStep B: cur=300, target=316.6, target>cur, hasSurplus=true
+  step = 16.6, eff B = 316.6 MB/s
+convergeStep C: cur=50, target=50.05, target>cur, hasSurplus=true
+  step = max(0.05, 1) = 1 (保证正向推进), eff C = 51 MB/s
+```
+
+**结果:** `eff = [633.3, 316.6, 51]`。池按 request 加权分配：A (600/901) 拿大头，B (300/901) 拿中份，C (best-effort weight=1) 只拿到 1 MB/s 增量。验证了**加权比例分配**和**best-effort 以 weight=1 参与争用**。
+
+---
+
+### 场景 4：闲置 request 借用 + 吃满 C 下慢升
+
+Pod A 的 request=800 但只用了 400，400 闲置借出。由于 reserved=C，hasSurplus=false，收敛使用 Alpha=50 慢步长。
+
+| Pod | Request | Limit | Observed | BacklogNS | CurrentEff |
+|-----|---------|-------|----------|-----------|------------|
+| A   | 800     | C     | 400      | 2ms       | 800        |
+| B   | 200     | C     | 200      | 2ms       | 200        |
+
+**Step 1 下界**
+```
+lower = [800, 200]
+```
+
+**Step 2 借用池**
+```
+reserved = 800 + 200 = 1,000 = C
+pool = 1,000 − 1,000 = 0
+idle:
+  A: Request=800>0, !RateUnavailable, Observed=400<800 → pool += 400
+  B: 200<200 否
+pool = 400 MB/s
+```
+
+**Step 3 加权目标**
+
+两者均有 EDT 积压 (2ms > 1ms)，wantsMore=true。
+
+```
+totalWeight = 800 + 200 = 1,000
+
+target A = 800 + 400 × 800/1000 = 800 + 320 = 1,120 → clamp to C = 1,000 MB/s
+target B = 200 + 400 × 200/1000 = 200 + 80 = 280 MB/s
+```
+
+**Step 4 四象限收敛**
+```
+hasSurplus = 1,000 − 1,000 = 0 → false
+needReclaim = false  (CurrentEff ≥ Request for both)
+
+convergeStep A: cur=800, target=1000, target>cur, hasSurplus=false
+  alpha = Alpha = 50
+  step = (1000−800) × 50/100 = 100
+  eff A = 800 + 100 = 900 MB/s
+convergeStep B: cur=200, target=280, target>cur, hasSurplus=false
+  alpha = 50
+  step = (280−200) × 50/100 = 40
+  eff B = 200 + 40 = 240 MB/s
+```
+
+**结果:** `eff = [900, 240]`。A 从自己闲置的 400 中借回 100（并非直接跳到 1000），B 借到 40。由于 hasSurplus=false，双方都只走了 50% 步长。验证了**闲置 request 注入借用池**和**无真实余量时慢步长收敛**。
+
+---
+
+### 场景 5：回收（needReclaim）— 请求者收回带宽
+
+承接场景 4：下一周期 A 的实际负载恢复到 800（满 demand），但上一周期借出的带宽还在 B 手中（B's CurrentEff=280 > Request=200），需要触发回收。
+
+| Pod | Request | Limit | Observed | BacklogNS | CurrentEff |
+|-----|---------|-------|----------|-----------|------------|
+| A   | 800     | C     | 800      | 0.5ms ⚡  | 700        |
+| B   | 200     | C     | 200      | 2ms       | 280        |
+
+⚡ A 的 BacklogNS=0.5ms < 1ms，主信号不触发；但 `Observed(800) ≥ CurrentEff(700)×90%=630` → **饱和辅信号**触发 wantsMore。
+
+**Step 1 下界**
+```
+lower = [800, 200]
+```
+
+**Step 2 借用池**
+```
+reserved = 1,000 = C
+pool = 0
+idle: A 800<800 否, B 200<200 否
+pool = 0
+```
+
+**Step 3 加权目标**
+```
+A wants (饱和辅信号) ✓, B wants (backlog) ✓
+totalWeight = 800 + 200 = 1,000
+target A = 800 MB/s (lower, 池为 0)
+target B = 200 MB/s (lower, 池为 0)
+```
+
+**Step 4 四象限收敛**
+```
+hasSurplus = 1,000 − 1,000 = 0 → false
+
+needReclaim = A 满足: Request>0, CurrentEff(700)<Request(800), wantsMore(true) → true!
+
+convergeStep A: cur=700, target=800, target>cur
+  hasSurplus=false → alpha = Alpha = 50
+  step = (800−700) × 50/100 = 50
+  eff A = 700 + 50 = 750 MB/s
+
+convergeStep B: cur=280, target=200, target<cur, needReclaim=true
+  → 直接跳到 target, eff B = 200 MB/s
+```
+
+**结果:** `eff = [750, 200]`。B 立即释放 80 MB/s（从 280 跳到 200），A 回收 50 MB/s。验证了 **needReclaim 让借用者一步跳回 target**（第 4 象限下行 + reclaim 分支），保证回收在**单周期内开始**。
+
+---
+
+### 场景 6：RateUnavailable 保护
+
+Pod A 的 `sent_bytes` 计数器回退（`cur < prev`），Observed=0 且 RateUnavailable=true。此时不能把 A 的 request 当作闲置借出。
+
+| Pod | Request | Limit | Observed | BacklogNS | CurrentEff | RateUnavailable |
+|-----|---------|-------|----------|-----------|------------|-----------------|
+| A   | 800     | C     | 0        | 0         | 800        | true            |
+| B   | 200     | C     | 200      | 2ms       | 200        | false           |
+
+**Step 1 下界**
+```
+lower = [800, 200]
+```
+
+**Step 2 借用池**
+```
+reserved = 1,000 = C
+pool = 0
+idle: A Request=800>0, RateUnavailable=true → 跳过！不借出
+      B 200<200 否
+pool = 0
+```
+
+**Step 3 加权目标**
+```
+A wants: BacklogNS=0(否), CurrentEff>0 && Observed(0) ≥ 800×90%=720(否) → false
+B wants: BacklogNS=2ms>1ms → true
+totalWeight = 200
+
+target A = lower A = 800 MB/s (非 wanter)
+target B = lower B = 200 MB/s (池为 0)
+```
+
+**Step 4 四象限收敛**
+```
+hasSurplus = false, needReclaim = false
+convergeStep: cur=target → eff=target
+eff A = 800 MB/s, eff B = 200 MB/s
+```
+
+**结果:** `eff = [800, 200]`。若 RateUnavailable 不保护，Step 2 会把 A 的 800 MB/s request 当闲置借给 B（`pool += 800−0`），导致 A 的 request 保证短暂失效。验证了 **RateUnavailable 阻止误借**。
+
+---
+
+### 场景 7：饱和辅信号 + 双 pod 同步回收
+
+两 request pod 的 EDT 积压均低于阈值（0.5ms < 1ms），但观测速率显示它们正在压迫当前上限（辅信号触发）。双方都有闲置 request 可借出，但也都想借更多。
+
+| Pod | Request | Limit | Observed | BacklogNS | CurrentEff |
+|-----|---------|-------|----------|-----------|------------|
+| A   | 600     | C     | 550      | 0.5ms     | 500        |
+| B   | 400     | C     | 350      | 0.5ms     | 350        |
+
+**Step 1 下界**
+```
+lower = [600, 400]
+```
+
+**Step 2 借用池**
+```
+reserved = 1,000 = C
+pool = 0
+idle: A 550<600 → pool += 50, B 350<400 → pool += 50
+pool = 100 MB/s
+```
+
+**Step 3 加权目标**
+
+需求判定（主信号均不触发）:
+```
+A: CurrentEff=500>0, Observed=550 ≥ 500×90%=450 → true (饱和辅信号)
+B: CurrentEff=350>0, Observed=350 ≥ 350×90%=315 → true (饱和辅信号)
+```
+
+```
+totalWeight = 600 + 400 = 1,000
+
+target A = 600 + 100 × 600/1000 = 600 + 60 = 660 MB/s
+target B = 400 + 100 × 400/1000 = 400 + 40 = 440 MB/s
+```
+
+**Step 4 四象限收敛**
+```
+hasSurplus = 1,000 − 1,000 = 0 → false
+
+needReclaim = A 满足: Request>0, CurrentEff(500)<Request(600), wantsMore(true) → true!
+
+convergeStep A: cur=500, target=660, target>cur, hasSurplus=false
+  alpha = Alpha = 50
+  step = (660−500) × 50/100 = 80
+  eff A = 500 + 80 = 580 MB/s
+
+convergeStep B: cur=350, target=440, target>cur, hasSurplus=false
+  alpha = 50
+  step = (440−350) × 50/100 = 45
+  eff B = 350 + 45 = 395 MB/s
+```
+
+**结果:** `eff = [580, 395]`。A lending 50 但借回 60（净 +10），B lending 50 但借回 45（净 −5）。加权分配向高 request 倾斜。双方均为慢步长 50% 收敛——尽管 needReclaim=true，但回收方向是向上（target > cur），needReclaim 只影响下行路径。验证了**饱和辅信号在无 EDT 积压时仍能触发需求**以及 **needReclaim 只在下行路径生效**。
+
+---
+
+**场景覆盖矩阵:**
+
+| 场景 | Step 1 | Step 2 | Step 3 | Step 4 象限 | 核心验证点 |
+|------|--------|--------|--------|-------------|-----------|
+| 1 | be 地板均分 | 池无闲置 | 无 wanter | cur=0→target | 冷启动, 地板分发 |
+| 2 | request+be 混合 | 闲置注入 | 饱和信号, 单 wanter | cur=0, hasSurplus→快升 | 饱和辅信号, 冷启动 |
+| 3 | be 地板 x1 | 池无闲置 | 三 wanters 加权 | hasSurplus→快升 | 加权比例分配, be weight=1 |
+| 4 | request 直配 | 闲置注入, reserved=C | 双 wanters | hasSurplus=false→慢升 | 闲置借用, 慢步长 |
+| 5 | request 直配 | 无闲置 | 无池可借 | needReclaim→下行直跳 | 回收, 饱和辅信号 |
+| 6 | request 直配 | RateUnavailable 跳过闲置 | 单 wanter 无池 | cur=target→不动 | RateUnavailable 保护 |
+| 7 | request 直配 | 双闲置注入 | 双 wanters 加权 | needReclaim+上行→慢升 | 饱和辅信号, needReclaim 方向性 |
+
+## 控制面↔数据面交互
+
+### 6.1 交互媒介
+
+唯一的共享状态：**`cilium_throttle` BPF map**（Hash 类型）。
+
+| 方向 | 字段 | 谁读 | 谁写 | 时机 |
+|------|------|------|------|------|
+| 控制面→数据面 | `bps`, `eff_bps`, `request`, `prio`, `t_horizon_drop` | 数据面 `edt_sched_departure` | 控制面 reconciler | statedb 变更触发 |
+| 数据面→控制面 | `sent_bytes`, `t_last` | 控制面 `reconcileCycle` | 数据面 `edt_sched_departure` | 每包放行时 |
+
+### 6.2 read-modify-write 保护 ([ops.go](pkg/maps/bwmap/ops.go))
+
+reconciler 每次触发 Update 时不能全量覆盖 map value，否则数据面正在维护的 `t_last` 和 `sent_bytes` 会被清零。
+
+```
+throttleOps.Update(entry):
+  1. key = EdtId{entry.EndpointID}
+  2. cur = map.Lookup(key)
+  3. if cur 存在:
+       entry = entry.withDatapathFields(cur.TimeLast, cur.SentBytes)
+     // 保留数据面字段, 只将控制面字段写入 map
+  4. inner.Update(ctx, entry)   // 写回完整 56B
+```
+
+### 6.3 时钟域一致性
+
+```
+数据面: ktime_get_ns() = CLOCK_MONOTONIC      (BPF helper)
+控制面: unix.ClockGettime(CLOCK_MONOTONIC)     (Go syscall)
+
+backlog = info->t_last - now
+t_last 由数据面写 (monotonic)
+now    由控制面读 (monotonic)
+```
+
+**必须同域**。如果用 `time.Now().UnixNano()`（CLOCK_REALTIME），backlog 恒为 0 — 因为 rewind 和 NTP 调整会破坏差值。
+
+### 6.4 eff_bps=0 不变量
+
+```
+数据面: rate = info->eff_bps ? : info->bps
+
+语义:
+  eff_bps > 0 → 使用控制器的动态天花板
+  eff_bps == 0 → 回退静态 bps (限速/不限速取决于 bps 是否配了)
+
+不变量:
+  控制器一旦接管某 pod, 每周期必须写正 eff_bps (严格 > 0)
+  受管 best-effort pod (bps=limit=C, 回退=不限速) 至少拿到 floor share
+  eff_bps=0 严格只表示"未托管"
+```
+
+## 兼容性设计
+
+| 场景 | 机制 | 行为 |
+|------|------|------|
+| 未配 request | `request=0` | best-effort, 有地板防饿死 |
+| 未配 limit | `effectiveLimit(0, C)=C` | 不钳制 request |
+| 未启 request flag | 控制器不注册 | `eff_bps` 始终为 0, 数据面回退 bps |
+| C 探测失败 | 控制器跳过周期 | 保持纯 limit, 告警日志 + metric |
+| request > limit | 不拒绝, 由算法 clamp | 控制器 clamp 到 limit |
+| 计数回退 (cur<prev) | `RateUnavailable=true` | 该周期速率不可用, request 不外借 |
+| 新旧版本升级 | map 56B 不变 | 旧 entry 的 eff_bps=0 → 回退 bps |
+| 回滚 | 控制器不写 eff_bps | 自动退回纯 limit |
