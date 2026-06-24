@@ -439,7 +439,24 @@ for each pod:
   eff = max(eff, 1)         // 严格正 (数据面不变量)
 ```
 
-### 5.5 mulDiv — 128 位防溢出乘法 ([controller_alloc.go:231](/pkg/datapath/linux/bandwidth/controller_alloc.go#L231))
+### 5.6 四象限不对称收敛策略
+
+`convergeStep` 将当前 eff_bps（`cur`）向目标值（`target`）收敛一步。核心原则：**带宽给出可以犹豫（慢爬），带宽收回必须果断（一步归还）**。收敛方向 × 争抢状态决定步长策略：
+
+| 方向 | 场景 | α | 策略 | 含义 |
+| ---- | ---- | ------ | ---- | ---- |
+| 上升 + 有真实剩余 | `hasSurplus=true`（节点有空余容量） | `AlphaUp`（100%） | 快速爬坡 | 节点确实有未分配的空闲容量，可以快速抢占，没人会来要回去 |
+| 上升 + 有争抢 | `hasSurplus=false`（靠借别人 idle request） | `Alpha`（50%） | 慢步上升 | 借来的带宽随时可能被 reclaim，慢爬以防震荡 |
+| 下降 + 需要 reclaim | `needReclaim=true`（有 request Pod 还没拿到保证带宽） | — | 一步到位降到 target | borrower 必须立即释放，1 周期恢复保证 |
+| 下降 + 重新平衡 | `needReclaim=false` | `Alpha`（50%） | 慢步下降 | 只是常规收敛调整，不急，用慢步避免速率剧烈波动 |
+
+特殊路径：新 Pod（`CurrentEff == 0`）直接跳到 target，不走慢爬——有 request 的 Pod 一上来就要拿到保证带宽，best-effort Pod 冷启动直接拿到可用份额，等不了多周期慢爬。
+
+**hasSurplus 的判定**：`int64(C) - int64(reserved) > 0`，即节点容量扣除所有下界之和后仍有余量。这反映的是 **真正未归属的空闲容量**，不含 idle request——借用 idle request 本质上是争抢（对方随时可能 reclaim），所以必须用慢步。
+
+**needReclaim 的判定**：存在任一 request Pod 满足 `Request > 0 && CurrentEff < Request && wantsMore`。此时 borrower 一步跳到 target 归还带宽，保证 request Pod 的带宽在最坏情况下也能在 1 周期内恢复，远优于 `ReclaimCycles`（2）上界。
+
+### 5.7 mulDiv — 128 位防溢出乘法 ([controller_alloc.go:231](/pkg/datapath/linux/bandwidth/controller_alloc.go#L231))
 
 ```
 mulDiv(a, b, d) → a × b / d  (128-bit intermediate)
@@ -636,11 +653,18 @@ convergeStep C: cur=50, target=50.05, target>cur, hasSurplus=true
 
 ### 场景 4：闲置 request 借用 + 吃满 C 下慢升
 
-Pod A 的 request=800 但只用了 400，400 闲置借出。由于 reserved=C，hasSurplus=false，收敛使用 Alpha=50 慢步长。
+Pod A 的 request=800 但只用了 400，400 闲置借出。A 既无 EDT 积压也不饱和
+（没顶到自己的 eff 天花板，不想要更多），故退出借用者集合，400 闲置全部归 B。
+由于 reserved=C，hasSurplus=false，B 的收敛使用 Alpha=50 慢步长。
+
+注意：`Observed=400`（A 远未发满）与 `BacklogNS>阈值`（A 被限速、想发更多）语义
+矛盾——一个 pod 不会同时"只发天花板的 50%"又"被天花板积压"。故本场景 A 取
+`BacklogNS=0`，让 A 不 wantsMore、B 独占借用池，演示"借用方拿走全部供方闲置、
+慢步收敛"的稳态路径。若 A 真有积压（即 A 也在抢），则退化为场景 3 的加权争用。
 
 | Pod | Request | Limit | Observed | BacklogNS | CurrentEff |
 |-----|---------|-------|----------|-----------|------------|
-| A   | 800     | C     | 400      | 2ms       | 800        |
+| A   | 800     | C     | 400      | 0         | 800        |
 | B   | 200     | C     | 200      | 2ms       | 200        |
 
 **Step 1 下界**
@@ -660,42 +684,61 @@ pool = 400 MB/s
 
 **Step 3 加权目标**
 
-两者均有 EDT 积压 (2ms > 1ms)，wantsMore=true。
+需求判定:
+```
+A: BacklogNS=0(否), CurrentEff=800>0, Observed(400) ≥ 800×90%=720?(否) → false
+   (A 只发 400，远未顶到 eff=800 天花板，不想要更多 → 退出借用者集合)
+B: BacklogNS=2ms>1ms → true (被当前 eff 限速、有积压)
+```
 
 ```
-totalWeight = 800 + 200 = 1,000
+totalWeight = 200  (仅 B 是 wanter；A 退出，其 400 闲置全部进入 pool 归 B)
 
-target A = 800 + 400 × 800/1000 = 800 + 320 = 1,120 → clamp to C = 1,000 MB/s
-target B = 200 + 400 × 200/1000 = 200 + 80 = 280 MB/s
+target A = lower A = 800 MB/s  (非 wanter)
+target B = 200 + 400 × 200/200 = 200 + 400 = 600 MB/s
+           → 未超 limit=C=1,000，不 clamp → 600 MB/s
 ```
 
 **Step 4 四象限收敛**
 ```
 hasSurplus = 1,000 − 1,000 = 0 → false
-needReclaim = false  (CurrentEff ≥ Request for both)
+needReclaim = false  (A.CurrentEff=800≥Request=800；B.CurrentEff=200=Request)
 
-convergeStep A: cur=800, target=1000, target>cur, hasSurplus=false
+convergeStep A: cur=800, target=800=cur → eff = 800 MB/s
+convergeStep B: cur=200, target=600, target>cur, hasSurplus=false
   alpha = Alpha = 50
-  step = (1000−800) × 50/100 = 100
-  eff A = 800 + 100 = 900 MB/s
-convergeStep B: cur=200, target=280, target>cur, hasSurplus=false
-  alpha = 50
-  step = (280−200) × 50/100 = 40
-  eff B = 200 + 40 = 240 MB/s
+  step = (600−200) × 50/100 = 200
+  eff B = 200 + 200 = 400 MB/s
 ```
 
-**结果:** `eff = [900, 240]`。A 从自己闲置的 400 中借回 100（并非直接跳到 1000），B 借到 40。由于 hasSurplus=false，双方都只走了 50% 步长。验证了**闲置 request 注入借用池**和**无真实余量时慢步长收敛**。
+**结果（第一周期）:** `eff = [800, 400]`。B 一步从 200 爬到 400（慢步 50% 走掉
+400 差距的一半）。后续周期 B 仍顶满 eff 发送、仍有 backlog，target 维持 600，
+每周期走剩余差距的一半：400 → 500 → 550 → 575 → 587.5 → … 收敛到 **600**。
+稳态 `eff = [800, 600]`：A 拿自己的 request 800（实发 400，400 闲置），B 借走
+全部 400 闲置，收敛到 600。验证了**闲置 request 注入借用池**、**供方退出借用者
+集合后闲置全归借用方**、以及**无真实余量时慢步长收敛**。
+
+**为何 B 上不到 600 以上：** pool 的大小只由供方（A）的实际闲置 `Request−Observed`
+决定，与借用方（B）的需求强度无关。A 只闲置 400，B 最多借 400，这是 HTB 借用模型
+的物理上限——供方不发，借方拿不到。若 B 的突发需求超过 600，需等 A 闲置更多
+（A 发得更少）或 A 下线释放 request，单靠算法无法凭空扩大 pool。响应速度由 α=50%
+决定：从 200 爬到 ~575 约需 4–5 个周期（≈1s @200ms 周期），这是"慢爬防 reclaim
+震荡"与"快速响应突发"的权衡点。
 
 ---
 
 ### 场景 5：回收（needReclaim）— 请求者收回带宽
 
-承接场景 4：下一周期 A 的实际负载恢复到 800（满 demand），但上一周期借出的带宽还在 B 手中（B's CurrentEff=280 > Request=200），需要触发回收。
+本场景独立演示 needReclaim 回收路径，不承接其他场景。稳态快照：节点带宽已被
+两个 request pod 占满（reserved=C），B 长期借走了大量带宽（CurrentEff=600 远超
+其 Request=200），A 此刻既 deficient（CurrentEff=700 < Request=800）又想要更多
+（满 demand 发送），需要把借出的带宽收回来。此条件触发 needReclaim，迫使 B 一步
+归还，保护 A 的 request 保证。
 
 | Pod | Request | Limit | Observed | BacklogNS | CurrentEff |
 |-----|---------|-------|----------|-----------|------------|
 | A   | 800     | C     | 800      | 0.5ms ⚡  | 700        |
-| B   | 200     | C     | 200      | 2ms       | 280        |
+| B   | 200     | C     | 200      | 2ms       | 600        |
 
 ⚡ A 的 BacklogNS=0.5ms < 1ms，主信号不触发；但 `Observed(800) ≥ CurrentEff(700)×90%=630` → **饱和辅信号**触发 wantsMore。
 
@@ -731,11 +774,16 @@ convergeStep A: cur=700, target=800, target>cur
   step = (800−700) × 50/100 = 50
   eff A = 700 + 50 = 750 MB/s
 
-convergeStep B: cur=280, target=200, target<cur, needReclaim=true
+convergeStep B: cur=600, target=200, target<cur, needReclaim=true
   → 直接跳到 target, eff B = 200 MB/s
 ```
 
-**结果:** `eff = [750, 200]`。B 立即释放 80 MB/s（从 280 跳到 200），A 回收 50 MB/s。验证了 **needReclaim 让借用者一步跳回 target**（第 4 象限下行 + reclaim 分支），保证回收在**单周期内开始**。
+**结果:** `eff = [750, 200]`。B 一步释放 400 MB/s（从 600 跳到 200），立即归还
+全部借用的带宽；A 慢升 50 回到 750（后续周期继续爬回 800）。验证了 **needReclaim
+让借用者一步跳回 target**（第 4 象限下行 + reclaim 分支），保证 request 的回收在
+**单周期内完成**——B 在一个周期内就被压回保证线 200，A 的 request 保证不被长期
+违反，远优于 `ReclaimCycles=2` 的上界。注意 needReclaim 只作用于下行路径（B 被压
+回），A 自身的恢复仍走慢升，因为带宽给出可以犹豫、带宽收回必须果断。
 
 ---
 
@@ -841,6 +889,58 @@ convergeStep B: cur=350, target=440, target>cur, hasSurplus=false
 
 ---
 
+### 场景 8：供方 Observed 跨 request 边界振荡（已知局限）
+
+本场景演示一个已知的稳态振荡风险，**不是期望行为，而是当前算法的局限**。
+A 的应用层流量在 Request=800 附近周期性抖动（Observed 在 700~900 间跨边界），
+导致 A 的 idle request 在"有/无"之间阶跃跳变，pool 与 B 的 target 随之大幅跳变，
+B 被激发出明显振荡。B 始终想多发（backlog>1ms）。
+
+跨边界两周期的对比：
+
+| 周期 | A.Observed | idle (Request−Observed) | pool | A wantsMore | totalWeight | target_B |
+|------|------------|-------------------------|------|-------------|-------------|----------|
+| T1   | 700 (<800) | 100                     | 100  | 否          | 200         | **300**  |
+| T2   | 900 (≥800) | 0                       | 0    | 否          | 200         | **200**  |
+
+> A 在两个周期都不 wantsMore：Observed(700/900) 相对 CurrentEff(=800，被 lower 兜底)
+> 不构成饱和（900≥720 触发饱和？— 见下文边界讨论），且 A 未被限速故无 backlog。
+> 简化起见此处取 A 稳定退出 wanter，pool 全归 B。target_B = 200 + pool×200/200。
+
+**问题剖析：**
+
+```
+pool = (C − Σlower) + Σ max(0, Request_i − Observed_i)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                     这一项在 Observed_A 跨越 Request=800 时发生阶跃：
+                       Observed_A < 800 → 贡献 (800 − Observed_A) > 0
+                       Observed_A ≥ 800 → 贡献 0
+```
+
+与场景 4 中 A.Observed 稳定在 400（idle 恒为 400，pool 连续）不同，本场景 idle 在
+0 与 100 之间**阶跃跳变**。阶跃比连续波动危险得多：
+
+- **target_B 在 200~300 间阶跃**，而非连续缓变；
+- B 的 cur 被反复拽上拽下：T1 target=300 慢升，T2 target=200 慢降（needReclaim=false
+  因 A 不 deficient，走 α=50% 慢降），下一个 T1 又升……若 A 的抖动频率接近控制周期，
+  B 会出现明显的速率起伏，且每个周期 eff 都变化、写回 diff 过滤无法拦截，振荡透传到
+  datapath。
+
+**更糟的边界情况：** 当 Observed_A 略低于 800 且 A 的 CurrentEff 因某种原因被压到
+接近 Observed 时，A 可能间歇性触发饱和辅信号（`Observed ≥ CurrentEff×90%`），
+在 wanter 集合中**进进出出**。此时 totalWeight 在 200（仅 B）与 1000（A+B）间跳变，
+target_B 在"独占 pool"与"按 200/1000 加权分 pool"间**大幅跳变**（可差数倍），
+这是最易激发 B 大幅振荡的模式。
+
+**与场景 4 的区别：** 场景 4 的 A.Observed=400 远离 Request，idle 恒定，pool 连续，
+B 仅在稳态附近微抖 ±25 且被 α 衰减不发散；本场景 A.Observed 跨越 Request，idle 阶跃，
+B 的 target 阶跃跳变，慢步 EMA 对阶跃的抑制远弱于对连续波动的抑制。
+
+**缓解方向（见下节"已知局限与调优建议"）：** 对 Observed/idle 做多周期 EMA 平滑、
+pool 加迟滞、或对跨 request 边界加"连续 N 周期低于 request 才借出"的去抖动。
+
+---
+
 **场景覆盖矩阵:**
 
 | 场景 | Step 1 | Step 2 | Step 3 | Step 4 象限 | 核心验证点 |
@@ -848,10 +948,72 @@ convergeStep B: cur=350, target=440, target>cur, hasSurplus=false
 | 1 | be 地板均分 | 池无闲置 | 无 wanter | cur=0→target | 冷启动, 地板分发 |
 | 2 | request+be 混合 | 闲置注入 | 饱和信号, 单 wanter | cur=0, hasSurplus→快升 | 饱和辅信号, 冷启动 |
 | 3 | be 地板 x1 | 池无闲置 | 三 wanters 加权 | hasSurplus→快升 | 加权比例分配, be weight=1 |
-| 4 | request 直配 | 闲置注入, reserved=C | 双 wanters | hasSurplus=false→慢升 | 闲置借用, 慢步长 |
-| 5 | request 直配 | 无闲置 | 无池可借 | needReclaim→下行直跳 | 回收, 饱和辅信号 |
+| 4 | request 直配 | 闲置注入, reserved=C | 单 wanter(B 独占 pool) | hasSurplus=false→慢升 | 闲置借用, 供方退出后闲置全归借方, 慢步长 |
+| 5 | request 直配 | 无闲置 | 无池可借 | needReclaim→下行直跳 | 回收, 饱和辅信号, 借方一步归还 |
 | 6 | request 直配 | RateUnavailable 跳过闲置 | 单 wanter 无池 | cur=target→不动 | RateUnavailable 保护 |
 | 7 | request 直配 | 双闲置注入 | 双 wanters 加权 | needReclaim+上行→慢升 | 饱和辅信号, needReclaim 方向性 |
+| 8 | request 直配 | idle 跨边界阶跃 | 单 wanter, target 阶跃 | 慢升/慢降交替 | 已知局限: 供方 Observed 跨 request 边界激发借方振荡 |
+
+## 已知局限与调优建议
+
+本算法是闭环反馈控制器，稳态平滑性取决于参数与负载形态。以下为已识别的局限及对应
+调优方向，供现场调参时参考。
+
+### 局限 1：供方 Observed 跨 request 边界激发借方振荡（场景 8）
+
+**现象：** 当某 request pod 的 Observed 在 Request 附近来回跨越时，其 idle request
+在"有/无"间阶跃跳变，pool 与借用方 target 随之阶跃，借用方被激发明显振荡。阶跃比
+连续波动更难被慢步 EMA 抑制，且每周期 eff 都变化，写回 diff 过滤无法拦截，振荡透传
+到 datapath。最糟情况是供方在 wanter 集合中进进出出，totalWeight 跳变导致借用方
+target 差数倍。
+
+**缓解方向：**
+
+- **idle 多周期 EMA 平滑**：用 Observed 的多周期指数均值计算 idle，从源头消除单周期
+  抖动。代价：多一个跨周期状态字段、idle 反应慢一拍。
+- **pool 迟滞**：idle 变化不超过某阈值就不更新 pool，小抖动直接忽略。
+- **跨边界去抖动**：Observed 在 request 附近时，要求"连续 N 周期低于 request 才借出"，
+  专门消除边界反复横跳。
+- **不改代码的现场调参**：调小 `ConvergeAlphaPct`（如 25）可把跟随振荡幅度再压一半，
+  代价是整体收敛变慢；对阶跃型振荡效果有限，治标不治本。
+
+### 局限 2：借用方稳态微抖（场景 4 稳态附近）
+
+**现象：** 供方 Observed 在远低于 request 处小幅连续波动（不跨边界）时，pool 连续
+波动，借用方在稳态附近会以约 `pool波动幅度 × Alpha/100` 的幅度微抖。默认 α=50% 时
+微抖幅度约为 pool 波动的一半，不发散但非零。
+
+**缓解方向：**
+
+- 现状通常可接受（±25/600 ≈ 4%）。
+- 对稳态平滑敏感的业务可调小 `ConvergeAlphaPct`（如 20–30），微抖幅度按比例下降，
+  代价是收敛变慢、突发需求响应延迟增大。
+
+### 局限 3：借用方响应速度与稳态平滑的权衡
+
+**现象：** α=50% 让借用方从 request 爬到 target 约需 4–5 个周期（≈1s @200ms 周期）。
+突发需求下可能不够及时；调大 α 加快响应但牺牲稳态平滑（更易振荡）。
+
+**缓解方向：**
+
+- 这是"慢爬防 reclaim 震荡"与"快速响应突发"的根本权衡，无两全解。
+- 现场可按业务突发性在 `ConvergeAlphaPct`（1–100）范围内调优：突发型负载偏大、
+  稳态型负载偏小。
+- 若需兼顾，可考虑"目标远高于当前且 pool 充裕时用更快步长"的自适应步长——但会与
+  reclaim 防震荡冲突，属未来增强，非当前实现。
+
+### 参数调优速查
+
+| 参数 | 默认 | 调大效果 | 调小效果 | 主要权衡 |
+| --- | --- | --- | --- | --- |
+| `ConvergeAlphaPct` | 50 | 收敛加快，但稳态微抖/阶跃振荡幅度增大 | 稳态更平滑，但收敛变慢、突发响应延迟 | 响应速度 ↔ 稳态平滑 |
+| `ConvergeAlphaUpPct` | 100 | 冷启动更快到位 | 冷启动更平缓 | 冷启动速度 ↔ 突发冲击 |
+| `BacklogThresholdNS` | 1ms | 主信号更难触发，借用方更难借到 | 更易触发，借用方更激进 | 抗抖动 ↔ 需求灵敏度 |
+| `BandwidthControlPeriodMS` | 200 | 控制更迟钝、开销更小 | 控制更精细、dump 开销更大 | 响应粒度 ↔ 开销 |
+
+> 注：以上局限与调优方向均基于当前实现（[controller_alloc.go](pkg/datapath/linux/bandwidth/controller_alloc.go)）
+> 的稳态分析，未引入新的平滑/迟滞机制。若现场观测到振荡超出可接受范围，优先按
+> 局限 1 的"跨边界去抖动"或"idle EMA 平滑"方向增强，二者需新增跨周期状态。
 
 ## 控制面↔数据面交互
 
