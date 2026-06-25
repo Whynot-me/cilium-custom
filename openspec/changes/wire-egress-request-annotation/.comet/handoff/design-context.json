@@ -1,0 +1,13 @@
+{
+  "change": "wire-egress-request-annotation",
+  "phase": "design",
+  "mode": "compact",
+  "canonical_spec": "openspec",
+  "generated_by": "comet-handoff.sh",
+  "context_hash": "a1d550372b7fe0483f5d0fc72a5b60603c5c00e9e7cc49cefe44d9a5f2efa878",
+  "files": [
+    { "path": "openspec/changes/wire-egress-request-annotation/proposal.md", "sha256": "1be8f45c7d9e737b217ea989892a809c42f895de79abf5164ca0e5579fd42af7" },
+    { "path": "openspec/changes/wire-egress-request-annotation/design.md", "sha256": "a4835bb9caf2c798f1418488d38c73edd7cdb50826949e11903b117b0e3c6974" },
+    { "path": "openspec/changes/wire-egress-request-annotation/tasks.md", "sha256": "e6e569b389296a66dfaadee7fba6ee6a0a5a9a2710138c1ff6267b2e4516a707" }
+  ]
+}

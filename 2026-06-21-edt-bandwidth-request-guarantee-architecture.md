@@ -2,6 +2,9 @@
 title: EDT 带宽 Request 保证 — 控制面/数据面架构与核心算法
 date: 2026-06-21
 status: draft
+comet_change: wire-egress-request-annotation
+role: technical-design
+canonical_spec: openspec
 ---
 
 # EDT 带宽 Request 保证 — 架构与算法
