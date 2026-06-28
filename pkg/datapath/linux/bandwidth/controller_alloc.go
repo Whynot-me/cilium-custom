@@ -12,6 +12,8 @@ import (
 // PodState is the per-endpoint input to the allocation algorithm for one
 // control cycle. All rates are in bytes/sec, matching edt_info.
 type PodState struct {
+	// ID is the endpoint aggregate id, used for cross-cycle state tracking.
+	ID uint16
 	// Request is the minimum guaranteed rate (0 for best-effort).
 	Request uint64
 	// Limit is the rate ceiling (the static bps; C for best-effort).
@@ -57,6 +59,17 @@ type AllocParams struct {
 	// BacklogThreshN is the backlog (ns) above which a pod is deemed to want
 	// more bandwidth (primary demand signal).
 	BacklogThreshN uint64
+	// IdleHysteresisBytes is the amount of bandwidth (bytes/sec) retained per
+	// lender when its request is lent to borrowers. This implements the idle
+	// hysteresis mechanism: when a request pod is under-using its request, not
+	// all of the slack is lent out — IdleHysteresisBytes is reserved so the
+	// lender does not suffer a sharp rate drop when it wakes.
+	IdleHysteresisBytes uint64
+	// LentIdle maps lender endpoint ID -> the amount of request bandwidth
+	// (bytes/sec) that was idle and has been lent to borrowers in the previous
+	// cycle. This enables cross-cycle hysteresis: the reclaim path can refer
+	// to the previous cycle's lent amount to compute a smoothed idle reserve.
+	LentIdle map[uint16]uint64
 }
 
 // wantsMore reports whether a pod is demanding more bandwidth, using EDT

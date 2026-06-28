@@ -33,6 +33,9 @@ const (
 	// BacklogThresholdNSFlag 是 EDT 积压需求判定主信号阈值（纳秒）：
 	// t_last-now 超过该值视为 pod 想要更多带宽。
 	BacklogThresholdNSFlag = "bandwidth-backlog-threshold-ns"
+	// IdleHysteresisPctFlag 是每个出借者闲置迟滞带宽百分比。
+	// 控制借出闲置 request 时保留多少空闲容量给出借者（0=关闭，0-50）。
+	IdleHysteresisPctFlag = "bandwidth-idle-hysteresis-percent"
 )
 
 type BandwidthConfig struct {
@@ -74,6 +77,11 @@ type BandwidthConfig struct {
 	// t_last-now 超过该值视为想要更多带宽。默认 1ms，过滤单包级抖动又远小于
 	// 控制周期。
 	BacklogThresholdNS int
+
+	// IdleHysteresisPct 是每个出借者闲置迟滞带宽百分比（0=关闭，0-50）。
+	// 控制从 request pod 借出闲置 request 时保留多少空闲带宽给出借者，
+	// 降低出借者从闲置恢复时被反压的概率。
+	IdleHysteresisPct int
 }
 
 func (def BandwidthConfig) Flags(flags *pflag.FlagSet) {
@@ -88,6 +96,7 @@ func (def BandwidthConfig) Flags(flags *pflag.FlagSet) {
 	flags.Int(ReclaimCyclesFlag, def.ReclaimCycles, "Upper bound in cycles for reclaiming bandwidth to protect a request")
 	flags.Int(SaturatedPctFlag, def.SaturatedPct, "Saturation threshold percent (1-100): observed >= pct*eff_bps counts as wanting more")
 	flags.Int(BacklogThresholdNSFlag, def.BacklogThresholdNS, "EDT backlog threshold in ns above which a pod is deemed to want more bandwidth")
+	flags.Int(IdleHysteresisPctFlag, def.IdleHysteresisPct, "Percent of node bandwidth for per-lender idle hysteresis (0=off, 0-50)")
 }
 
 // Validate 校验 request 特性相关配置项的取值范围。仅在 EnableBandwidthRequest
@@ -120,6 +129,9 @@ func (c BandwidthConfig) Validate() error {
 	if c.BacklogThresholdNS < 0 {
 		return fmt.Errorf("--%s must be >= 0, got %d", BacklogThresholdNSFlag, c.BacklogThresholdNS)
 	}
+	if c.IdleHysteresisPct < 0 || c.IdleHysteresisPct > 50 {
+		return fmt.Errorf("--%s must be in [0,50], got %d", IdleHysteresisPctFlag, c.IdleHysteresisPct)
+	}
 	return nil
 }
 
@@ -136,6 +148,7 @@ var DefaultBandwidthConfig = BandwidthConfig{
 	ReclaimCycles:            2,
 	SaturatedPct:             90,
 	BacklogThresholdNS:       1000000, // 1ms：过滤单包级抖动，又远小于控制周期
+	IdleHysteresisPct:        4,
 }
 
 type BandwidthManager interface {

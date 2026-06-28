@@ -31,6 +31,9 @@ func TestBandwidthConfigRequestDefaults(t *testing.T) {
 	if c.BacklogThresholdNS != 1000000 {
 		t.Errorf("BacklogThresholdNS 默认应为 1000000 (1ms)，got %d", c.BacklogThresholdNS)
 	}
+	if c.IdleHysteresisPct != 4 {
+		t.Errorf("IdleHysteresisPct 默认应为 4，got %d", c.IdleHysteresisPct)
+	}
 }
 
 // TestBandwidthConfigValidate 验证参数边界校验。
@@ -58,6 +61,11 @@ func TestBandwidthConfigValidate(t *testing.T) {
 		{"saturatedPct>100无效", func(c *BandwidthConfig) { c.SaturatedPct = 101 }, true},
 		{"backlog 阈值为负无效", func(c *BandwidthConfig) { c.BacklogThresholdNS = -1 }, true},
 		{"backlog 阈值为0有效", func(c *BandwidthConfig) { c.BacklogThresholdNS = 0 }, false},
+		{"hysteresis -1 invalid", func(c *BandwidthConfig) { c.IdleHysteresisPct = -1 }, true},
+		{"hysteresis 51 invalid", func(c *BandwidthConfig) { c.IdleHysteresisPct = 51 }, true},
+		{"hysteresis 0 valid off", func(c *BandwidthConfig) { c.IdleHysteresisPct = 0 }, false},
+		{"hysteresis 50 valid max", func(c *BandwidthConfig) { c.IdleHysteresisPct = 50 }, false},
+		{"hysteresis 4 valid default", func(c *BandwidthConfig) { c.IdleHysteresisPct = 4 }, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,4 +81,13 @@ func TestBandwidthConfigValidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBandwidthConfigIdleHysteresisPctFlag 验证闲置迟滞百分比 flag 常量与结构体字段存在。
+func TestBandwidthConfigIdleHysteresisPctFlag(t *testing.T) {
+	if IdleHysteresisPctFlag != "bandwidth-idle-hysteresis-percent" {
+		t.Errorf("IdleHysteresisPctFlag 常量未正确定义")
+	}
+	c := DefaultBandwidthConfig
+	_ = c.IdleHysteresisPct // 编译期验证字段存在
 }

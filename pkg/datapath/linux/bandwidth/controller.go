@@ -161,13 +161,14 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 
 	// 4. 跑算法。收敛参数全部来自可配置项，便于现场调优。
 	params := AllocParams{
-		Capacity:       capacity,
-		BestEffortPct:  uint64(c.p.Config.BestEffortFloorPct),
-		Alpha:          uint64(c.p.Config.ConvergeAlphaPct),
-		AlphaUp:        uint64(c.p.Config.ConvergeAlphaUpPct),
-		ReclaimCycles:  uint64(c.p.Config.ReclaimCycles),
-		SaturatedPct:   uint64(c.p.Config.SaturatedPct),
-		BacklogThreshN: uint64(c.p.Config.BacklogThresholdNS),
+		Capacity:            capacity,
+		BestEffortPct:       uint64(c.p.Config.BestEffortFloorPct),
+		Alpha:               uint64(c.p.Config.ConvergeAlphaPct),
+		AlphaUp:             uint64(c.p.Config.ConvergeAlphaUpPct),
+		ReclaimCycles:       uint64(c.p.Config.ReclaimCycles),
+		SaturatedPct:        uint64(c.p.Config.SaturatedPct),
+		BacklogThreshN:      uint64(c.p.Config.BacklogThresholdNS),
+			IdleHysteresisBytes: capacity * uint64(c.p.Config.IdleHysteresisPct) / 100,
 	}
 	effs := c.rc.runCycle(inputs, params, c.p.Config.BandwidthControlPeriodMS)
 
