@@ -12,9 +12,9 @@
 
 ## 3. AllocateEffBps Step 2 迟滞
 
-- [ ] 3.1 将 AllocParams.IdleHysteresisBytes 传入 AllocateEffBps（修改签名或从 AllocParams 直接读取）
-- [ ] 3.2 替换 Step 2 中 `pool += int64(p.Request - p.Observed)` 为迟滞逻辑：计算 candidate，与 lastLentIdle 比较，决定保持/更新
-- [ ] 3.3 将各 pod 的 lentIdle 写回 out/lastLentIdle 供下周期使用
+- [x] 3.1 将 AllocParams.IdleHysteresisBytes 传入 AllocateEffBps（修改签名或从 AllocParams 直接读取）
+- [x] 3.2 替换 Step 2 中 `pool += int64(p.Request - p.Observed)` 为迟滞逻辑：计算 candidate，与 lastLentIdle 比较，决定保持/更新
+- [x] 3.3 将各 pod 的 lentIdle 写回 out/lastLentIdle 供下周期使用
 
 ## 4. 测试
 

@@ -166,7 +166,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
 **涉及文件：**
 - 修改：`pkg/datapath/linux/bandwidth/controller_alloc.go`
 
-- [ ] **Step 3.1：定位 Step 2 代码**
+- [x] **Step 3.1：定位 Step 2 代码**
 
   现有代码（约 143-153 行）：
   ```go
@@ -178,7 +178,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
   }
   ```
 
-- [ ] **Step 3.2：替换为迟滞逻辑**
+- [x] **Step 3.2：替换为迟滞逻辑**
 
   ```go
   pool := int64(pr.Capacity) - int64(reserved)
@@ -210,13 +210,13 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
   }
   ```
 
-- [ ] **Step 3.3：运行现有测试确认无回归**
+- [x] **Step 3.3：运行现有测试确认无回归**
 
   ```bash
   go test ./pkg/datapath/linux/bandwidth/ -run 'TestAlloc_' -v -count=1
   ```
 
-- [ ] **Step 3.4：提交**
+- [x] **Step 3.4：提交**
 
   ```bash
   git add pkg/datapath/linux/bandwidth/controller_alloc.go
