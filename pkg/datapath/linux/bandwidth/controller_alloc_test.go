@@ -290,3 +290,73 @@ func TestAlloc_CounterResetDoesNotLendRequest(t *testing.T) {
 			gainUnavailable, gainValid)
 	}
 }
+
+// --- 冗滞（hysteresis）测试：per-lender 空闲请求借出阈值保护 ---
+
+// TestIdleHysteresis_WithinThreshold 验证单 lender 的候选借出变化在阈值内时，
+// lentIdle 保持不变，避免微小波动引发反复借还震荡。
+func TestIdleHysteresis_WithinThreshold(t *testing.T) {
+	p := defaultAllocParams(1000)
+	p.IdleHysteresisBytes = 40
+	lentIdle := map[uint16]uint64{1: 200}
+	p.LentIdle = lentIdle
+	pods := []PodState{
+		{ID: 1, Request: 500, Limit: 800, Observed: 280, BacklogNS: 0, CurrentEff: 500},
+	}
+	out := AllocateEffBps(pods, p)
+	_ = out
+	if lentIdle[1] != 200 {
+		t.Fatalf("阈值内波动不应更新 lentIdle: got %d, want 200", lentIdle[1])
+	}
+}
+
+// TestIdleHysteresis_CrossThreshold 验证单 lender 的候选借出变化跨过阈值时，
+// lentIdle 更新为新候选值。
+func TestIdleHysteresis_CrossThreshold(t *testing.T) {
+	p := defaultAllocParams(1000)
+	p.IdleHysteresisBytes = 40
+	lentIdle := map[uint16]uint64{1: 200}
+	p.LentIdle = lentIdle
+	pods := []PodState{
+		{ID: 1, Request: 500, Limit: 800, Observed: 100, BacklogNS: 0, CurrentEff: 500},
+	}
+	AllocateEffBps(pods, p)
+	if lentIdle[1] != 400 {
+		t.Fatalf("跨阈值变化应更新 lentIdle: got %d, want 400", lentIdle[1])
+	}
+}
+
+// TestIdleHysteresis_MultiLender 验证多个 lender 独立维护各自的 lentIdle：
+// 一个在阈值内保持不变，另一个跨阈值更新，互不干扰。
+func TestIdleHysteresis_MultiLender(t *testing.T) {
+	p := defaultAllocParams(1000)
+	p.IdleHysteresisBytes = 40
+	lentIdle := map[uint16]uint64{1: 200, 2: 100}
+	p.LentIdle = lentIdle
+	pods := []PodState{
+		{ID: 1, Request: 500, Limit: 800, Observed: 290, BacklogNS: 0, CurrentEff: 500},
+		{ID: 2, Request: 500, Limit: 800, Observed: 300, BacklogNS: 0, CurrentEff: 500},
+	}
+	AllocateEffBps(pods, p)
+	if lentIdle[1] != 200 {
+		t.Fatalf("lender1 阈值内不应更新: got %d, want 200", lentIdle[1])
+	}
+	if lentIdle[2] != 200 {
+		t.Fatalf("lender2 跨阈值应更新为 200: got %d, want 200", lentIdle[2])
+	}
+}
+
+// TestIdleHysteresis_ForgetCleanup 验证 rateController.forget 正确清理
+// lastLentIdle 中对应的 endpoint 条目，而不影响其他条目。
+func TestIdleHysteresis_ForgetCleanup(t *testing.T) {
+	ctrl := newRateController()
+	ctrl.lastLentIdle[1] = 200
+	ctrl.lastLentIdle[2] = 100
+	ctrl.forget(1)
+	if _, ok := ctrl.lastLentIdle[1]; ok {
+		t.Errorf("forget(1) 后 lastLentIdle[1] 应被删除")
+	}
+	if v := ctrl.lastLentIdle[2]; v != 100 {
+		t.Errorf("forget(1) 不影响其他 endpoint: lastLentIdle[2] = %d, want 100", v)
+	}
+}
