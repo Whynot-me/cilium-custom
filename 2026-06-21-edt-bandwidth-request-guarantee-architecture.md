@@ -5,6 +5,8 @@ status: draft
 comet_change: wire-egress-request-annotation
 role: technical-design
 canonical_spec: openspec
+archived-with: 2026-06-25-wire-egress-request-annotation
+status: final
 ---
 
 # EDT 带宽 Request 保证 — 架构与算法
