@@ -153,12 +153,39 @@ func AllocateEffBps(pods []PodState, pr AllocParams) []uint64 {
 		reserved += lower[i]
 	}
 	pool := int64(pr.Capacity) - int64(reserved)
-	// Add idle request: request_i - observed_i when the owner under-uses it.
-	// 计数回退（RateUnavailable）的 pod 速率不可信，不能把它的 request 当闲置
-	// 借出——否则正在满速发送的 pod 的 request 会被误借。
+	// Add idle request with per-lender hysteresis: when a request pod is
+	// under-using its request, the slack is lent to borrowers. The hysteresis
+	// mechanism retains the previous cycle's lent amount when the change is
+	// below IdleHysteresisBytes, preventing oscillation from small fluctuations
+	// in the observed rate.
 	for _, p := range pods {
-		if p.Request > 0 && !p.RateUnavailable && p.Observed < p.Request {
-			pool += int64(p.Request - p.Observed)
+		if p.Request == 0 || p.RateUnavailable || p.Observed >= p.Request {
+			continue
+		}
+		candidate := int64(p.Request - p.Observed)
+		if pr.IdleHysteresisBytes == 0 || pr.LentIdle == nil {
+			pool += candidate
+			continue
+		}
+		last, hasLast := pr.LentIdle[p.ID]
+		if !hasLast {
+			// First cycle for this lender: lend the full candidate and record it.
+			pool += candidate
+			pr.LentIdle[p.ID] = uint64(candidate)
+		} else {
+			diff := candidate - int64(last)
+			if diff < 0 {
+				diff = -diff
+			}
+			if uint64(diff) >= pr.IdleHysteresisBytes {
+				// Significant change: use the new candidate and update the record.
+				pool += candidate
+				pr.LentIdle[p.ID] = uint64(candidate)
+			} else {
+				// Small change: keep the previous cycle's lent amount to avoid
+				// oscillation.
+				pool += int64(last)
+			}
 		}
 	}
 	if pool < 0 {
