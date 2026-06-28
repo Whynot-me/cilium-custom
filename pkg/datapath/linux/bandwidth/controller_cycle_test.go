@@ -67,6 +67,33 @@ func samplesToInput(ss []cycleSample) []cycleInput {
 	return out
 }
 
+// TestLastLentIdle_Init 验证 newRateController 正确初始化 lastLentIdle map。
+func TestLastLentIdle_Init(t *testing.T) {
+	ctrl := newRateController()
+	if ctrl.lastLentIdle == nil {
+		t.Fatal("lastLentIdle map must be initialized by newRateController")
+	}
+	// 写入验证：map 可用。
+	ctrl.lastLentIdle[42] = 100
+	if ctrl.lastLentIdle[42] != 100 {
+		t.Fatalf("lastLentIdle map must be writable: got %d", ctrl.lastLentIdle[42])
+	}
+}
+
+// TestLastLentIdle_Forget 验证 forget 同时清理 prevBytes 和 lastLentIdle。
+func TestLastLentIdle_Forget(t *testing.T) {
+	ctrl := newRateController()
+	ctrl.prevBytes[1] = 100
+	ctrl.lastLentIdle[1] = 200
+	ctrl.forget(1)
+	if _, ok := ctrl.prevBytes[1]; ok {
+		t.Fatal("forget must delete from prevBytes")
+	}
+	if _, ok := ctrl.lastLentIdle[1]; ok {
+		t.Fatal("forget must delete from lastLentIdle")
+	}
+}
+
 // TestEffectiveLimit 验证未配 limit（bps==0）时 limit 视为节点容量 C，
 // 已配 limit 时原样返回。对应 spec「pod 仅配置 request 未配置 limit」场景。
 func TestEffectiveLimit(t *testing.T) {

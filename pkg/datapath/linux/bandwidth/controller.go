@@ -168,7 +168,8 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 		ReclaimCycles:       uint64(c.p.Config.ReclaimCycles),
 		SaturatedPct:        uint64(c.p.Config.SaturatedPct),
 		BacklogThreshN:      uint64(c.p.Config.BacklogThresholdNS),
-			IdleHysteresisBytes: capacity * uint64(c.p.Config.IdleHysteresisPct) / 100,
+		IdleHysteresisBytes: capacity * uint64(c.p.Config.IdleHysteresisPct) / 100,
+		LentIdle:            c.rc.lastLentIdle,
 	}
 	effs := c.rc.runCycle(inputs, params, c.p.Config.BandwidthControlPeriodMS)
 

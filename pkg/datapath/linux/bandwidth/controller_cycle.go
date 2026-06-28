@@ -16,13 +16,18 @@ type cycleInput struct {
 }
 
 // rateController 持有跨周期的状态：每个 endpoint 上一周期的累计发送字节，
-// 用于差值计算实际速率。
+// 用于差值计算实际速率。lastLentIdle 记录上一周期借出的闲置 request 带宽，
+// 供冗滞判断（如果 lender 本周期仍然闲置可以维持借出，避免反复借还震荡）。
 type rateController struct {
-	prevBytes map[uint16]uint64
+	prevBytes    map[uint16]uint64
+	lastLentIdle map[uint16]uint64
 }
 
 func newRateController() *rateController {
-	return &rateController{prevBytes: make(map[uint16]uint64)}
+	return &rateController{
+		prevBytes:    make(map[uint16]uint64),
+		lastLentIdle: make(map[uint16]uint64),
+	}
 }
 
 // runCycle 执行一个控制周期的纯计算部分：
@@ -49,6 +54,7 @@ func (c *rateController) runCycle(inputs []cycleInput, p AllocParams, periodMS i
 			}
 		}
 		pods[i] = PodState{
+			ID:              in.epID,
 			Request:         in.request,
 			Limit:           in.limit,
 			Observed:        observed,
@@ -67,8 +73,8 @@ func (c *rateController) runCycle(inputs []cycleInput, p AllocParams, periodMS i
 		out[in.epID] = effs[i]
 	}
 
-	// 清理已不存在的 endpoint 的跨周期状态，避免 prevBytes 随 endpoint churn
-	// 无限增长。本周期 inputs 即当前存活集合。
+	// 清理已不存在的 endpoint 的跨周期状态，避免 prevBytes 和 lastLentIdle
+	// 随 endpoint churn 无限增长。本周期 inputs 即当前存活集合。
 	if len(c.prevBytes) > len(inputs) {
 		live := make(map[uint16]struct{}, len(inputs))
 		for _, in := range inputs {
@@ -79,11 +85,17 @@ func (c *rateController) runCycle(inputs []cycleInput, p AllocParams, periodMS i
 				delete(c.prevBytes, ep)
 			}
 		}
+		for ep := range c.lastLentIdle {
+			if _, ok := live[ep]; !ok {
+				delete(c.lastLentIdle, ep)
+			}
+		}
 	}
 	return out
 }
 
-// forget 在 endpoint 被删除时清理其跨周期状态，避免 prevBytes 泄漏。
+// forget 在 endpoint 被删除时清理其跨周期状态，避免 prevBytes 和 lastLentIdle 泄漏。
 func (c *rateController) forget(epID uint16) {
 	delete(c.prevBytes, epID)
+	delete(c.lastLentIdle, epID)
 }
