@@ -6,9 +6,9 @@
 
 ## 2. 跨周期状态
 
-- [ ] 2.1 rateController 增加 `lastLentIdle map[uint16]uint64` 字段
-- [ ] 2.2 rateController.forget 中清理 lastLentIdle
-- [ ] 2.3 runCycle 中处理首周期（lastLentIdle 不存在时用 candidate 直接初始化）
+- [x] 2.1 rateController 增加 `lastLentIdle map[uint16]uint64` 字段
+- [x] 2.2 rateController.forget 中清理 lastLentIdle
+- [x] 2.3 runCycle 中处理首周期（lastLentIdle 不存在时用 candidate 直接初始化）
 
 ## 3. AllocateEffBps Step 2 迟滞
 

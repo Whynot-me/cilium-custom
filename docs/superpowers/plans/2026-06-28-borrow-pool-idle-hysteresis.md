@@ -117,7 +117,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
 **涉及文件：**
 - 修改：`pkg/datapath/linux/bandwidth/controller_cycle.go`
 
-- [ ] **Step 2.1：rateController 增加 lastLentIdle 字段**
+- [x] **Step 2.1：rateController 增加 lastLentIdle 字段**
 
   ```go
   type rateController struct {
@@ -126,7 +126,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
   }
   ```
 
-- [ ] **Step 2.2：newRateController 初始化**
+- [x] **Step 2.2：newRateController 初始化**
 
   ```go
   func newRateController() *rateController {
@@ -137,7 +137,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
   }
   ```
 
-- [ ] **Step 2.3：forget 中清理**
+- [x] **Step 2.3：forget 中清理**
 
   ```go
   func (c *rateController) forget(epID uint16) {
@@ -146,13 +146,13 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
   }
   ```
 
-- [ ] **Step 2.4：runCycle 中设置 PodState.ID**
+- [x] **Step 2.4：runCycle 中设置 PodState.ID**
 
   在 `runCycle` 的 pod-building 循环中设置 `ID: in.epID`。
 
   验证：`go build ./pkg/datapath/linux/bandwidth/`
 
-- [ ] **Step 2.5：提交**
+- [x] **Step 2.5：提交**
 
   ```bash
   git add pkg/datapath/linux/bandwidth/controller_cycle.go
