@@ -230,7 +230,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
 **涉及文件：**
 - 修改：`pkg/datapath/linux/bandwidth/controller_alloc_test.go`
 
-- [ ] **Step 4.1：单 lender 阈值内波动，idle 贡献不变**
+- [x] **Step 4.1：单 lender 阈值内波动，idle 贡献不变**
 
   ```go
   func TestIdleHysteresis_WithinThreshold(t *testing.T) {
@@ -249,7 +249,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
   }
   ```
 
-- [ ] **Step 4.2：单 lender 跨阈值时更新**
+- [x] **Step 4.2：单 lender 跨阈值时更新**
 
   ```go
   func TestIdleHysteresis_CrossThreshold(t *testing.T) {
@@ -267,7 +267,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
   }
   ```
 
-- [ ] **Step 4.3：多 lender 独立维护互不干扰**
+- [x] **Step 4.3：多 lender 独立维护互不干扰**
 
   ```go
   func TestIdleHysteresis_MultiLender(t *testing.T) {
@@ -289,7 +289,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
   }
   ```
 
-- [ ] **Step 4.4：forget 清理 lastLentIdle**
+- [x] **Step 4.4：forget 清理 lastLentIdle**
 
   ```go
   func TestIdleHysteresis_ForgetCleanup(t *testing.T) {
@@ -306,13 +306,13 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
   }
   ```
 
-- [ ] **Step 4.5：运行全部测试确认无回归**
+- [x] **Step 4.5：运行全部测试确认无回归**
 
   ```bash
   go test ./pkg/datapath/linux/bandwidth/ -v -count=1 2>&1 | tail -40
   ```
 
-- [ ] **Step 4.6：提交**
+- [x] **Step 4.6：提交**
 
   ```bash
   git add pkg/datapath/linux/bandwidth/controller_alloc_test.go

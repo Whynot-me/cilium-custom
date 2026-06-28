@@ -18,8 +18,8 @@
 
 ## 4. 测试
 
-- [ ] 4.1 新增测试：单 lender 阈值内波动，pool idle 贡献不变
-- [ ] 4.2 新增测试：单 lender 跨阈值时更新
-- [ ] 4.3 新增测试：多 lender 独立维护互不干扰
-- [ ] 4.4 新增测试：lastLentIdle 清理验证（endpoint 删除后 forget）
-- [ ] 4.5 运行全部现有测试，确保无回归
+- [x] 4.1 新增测试：单 lender 阈值内波动，pool idle 贡献不变
+- [x] 4.2 新增测试：单 lender 跨阈值时更新
+- [x] 4.3 新增测试：多 lender 独立维护互不干扰
+- [x] 4.4 新增测试：lastLentIdle 清理验证（endpoint 删除后 forget）
+- [x] 4.5 运行全部现有测试，确保无回归
