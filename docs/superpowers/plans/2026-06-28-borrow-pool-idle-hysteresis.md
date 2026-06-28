@@ -2,6 +2,7 @@
 change: borrow-pool-idle-hysteresis
 design-doc: docs/superpowers/specs/2026-06-28-borrow-pool-idle-hysteresis-design.md
 base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
+archived-with: 2026-06-28-borrow-pool-idle-hysteresis
 ---
 
 # Borrow Pool Idle Hysteresis 实施计划
@@ -21,6 +22,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
 - 通过 `rateController.forget(epID)` 清理，与 `prevBytes` 一致。
 - 所有现有测试无需修改（通过 `IdleHysteresisBytes=0` 保持向后兼容）。
 
+archived-with: 2026-06-28-borrow-pool-idle-hysteresis
 ---
 
 ### Task 1：配置项和 AllocParams 支持迟滞
@@ -110,6 +112,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
   git commit -m "feat(bandwidth): add IdleHysteresisPct config and AllocParams fields"
   ```
 
+archived-with: 2026-06-28-borrow-pool-idle-hysteresis
 ---
 
 ### Task 2：rateController 跨周期迟滞状态
@@ -159,6 +162,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
   git commit -m "feat(bandwidth): add lastLentIdle to rateController with lifecycle"
   ```
 
+archived-with: 2026-06-28-borrow-pool-idle-hysteresis
 ---
 
 ### Task 3：AllocateEffBps Step 2 迟滞算法
@@ -223,6 +227,7 @@ base-ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
   git commit -m "feat(bandwidth): add per-lender idle hysteresis in AllocateEffBps Step 2"
   ```
 
+archived-with: 2026-06-28-borrow-pool-idle-hysteresis
 ---
 
 ### Task 4：测试

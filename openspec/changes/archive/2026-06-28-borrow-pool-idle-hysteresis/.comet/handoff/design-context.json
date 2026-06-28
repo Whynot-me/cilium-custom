@@ -1,0 +1,14 @@
+{
+  "change": "borrow-pool-idle-hysteresis",
+  "phase": "design",
+  "mode": "compact",
+  "canonical_spec": "openspec",
+  "generated_by": "comet-handoff.sh",
+  "context_hash": "3fd9fdfae1a7da60c9cd9d31600249b89c9ac6dd53d509841681752db9a8af30",
+  "files": [
+    { "path": "openspec/changes/borrow-pool-idle-hysteresis/proposal.md", "sha256": "f4d576f556be9e77d50b0c5ee0b6af620b185a266d55c79440568d9e55ec589f" },
+    { "path": "openspec/changes/borrow-pool-idle-hysteresis/design.md", "sha256": "b72b30d6b89630c600ce5ff4213cd68a3356a3809d9ae3788b14744c95017a83" },
+    { "path": "openspec/changes/borrow-pool-idle-hysteresis/tasks.md", "sha256": "b6eec0ed1bea9cfaeafe41d2ec65b29115ab6df796fffd43d0bca36de7f769bd" },
+    { "path": "openspec/changes/borrow-pool-idle-hysteresis/specs/egress-bandwidth-request/spec.md", "sha256": "f2be3f09190d329bf34343d31961309c475b81542b6c3a153e7f8004155c8f17" }
+  ]
+}

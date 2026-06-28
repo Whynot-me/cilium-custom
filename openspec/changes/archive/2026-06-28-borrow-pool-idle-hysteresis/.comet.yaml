@@ -1,0 +1,23 @@
+workflow: full
+phase: archive
+context_compression: off
+build_mode: subagent-driven-development
+build_pause: null
+subagent_dispatch: confirmed
+tdd_mode: tdd
+review_mode: standard
+isolation: branch
+verify_mode: full
+auto_transition: true
+base_ref: 96028caaf50ea1b5fadca7b8aa9b3e6a44df990c
+design_doc: docs/superpowers/specs/2026-06-28-borrow-pool-idle-hysteresis-design.md
+plan: docs/superpowers/plans/2026-06-28-borrow-pool-idle-hysteresis.md
+verify_result: pass
+verification_report: docs/superpowers/reports/2026-06-29-borrow-pool-idle-hysteresis-verify.md
+branch_status: handled
+created_at: 2026-06-28
+verified_at: 2026-06-28
+archived: true
+handoff_context: openspec/changes/borrow-pool-idle-hysteresis/.comet/handoff/design-context.json
+handoff_hash: 3fd9fdfae1a7da60c9cd9d31600249b89c9ac6dd53d509841681752db9a8af30
+build_command: go build ./pkg/datapath/linux/bandwidth/
