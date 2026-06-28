@@ -248,7 +248,15 @@ stateDb Table[Edt] (RWTable)
   │       currentEff: o.effBps                              │
   │     }                                                   │
   │                                                         │
-  │ Step 4. 跑算法                                           │
+  │ Step 4. 构造 AllocParams + 跑算法                       │
+  │   allocParams = {                                       │
+  │     Capacity: capacity,                                 │
+  │     BestEffortPct, Alpha, AlphaUp,                      │
+  │     ReclaimCycles, SaturatedPct, BacklogThreshN,        │
+  │     IdleHysteresisBytes: capacity × IdleHysteresisPct / 100,│
+  │     LentIdle: c.rc.lastLentIdle,   // 跨周期 per-lender 迟滞│
+  │   }                                                    │
+  │   runCycle 内构造 PodState 时设置 ID: epID              │
   │   effs = runCycle(inputs, allocParams, periodMS)        │
   │     → 见第 5 节                                          │
   │                                                         │
@@ -290,6 +298,7 @@ probeOK 初始 = true (视为"上次成功")
 | `BacklogNS` | u64 | 数据面 `t_last - now` | EDT 积压 (需求信号) |
 | `CurrentEff` | u64 | 上一周期写入的 EffBps | 收敛起点, 0=新 pod |
 | `RateUnavailable` | bool | `sampleRate` | 本周期速率不可信 |
+| `ID` | u16 | `runCycle`(epID) | lastLentIdle 查找键, PodState 标识 |
 
 **全局参数** (`AllocParams`, [controller_alloc.go:37](/pkg/datapath/linux/bandwidth/controller_alloc.go#L37)):
 
@@ -302,6 +311,8 @@ probeOK 初始 = true (视为"上次成功")
 | `ReclaimCycles` | 2 | 保 request 收回的周期上界 |
 | `SaturatedPct` (β) | 90 | 饱和率阈值 (辅助需求信号) |
 | `BacklogThreshN` | 1,000,000 (1ms) | 需求判定主信号阈值 (ns) |
+| `IdleHysteresisBytes` | 0 (off) | 迟滞阈值 (bytes/sec), C×pct/100; 0=关闭迟滞 |
+| `LentIdle` | nil (off) | 跨周期 lastLentIdle 引用; nil=关闭迟滞 |
 
 ### 5.2 sampleRate — 速率采样 ([controller_sample.go](/pkg/datapath/linux/bandwidth/controller_sample.go))
 
@@ -363,20 +374,34 @@ lower[i] = min(lower[i], limit[i])           // 不超自身 limit
 reserved = Σ lower_i
 pool = C - reserved
 
-// 加闲置 request (仅速率有效的 pod)
+// 加闲置 request — per-lender 迟滞
+// 每个 lender pod 独立维护 lastLentIdle:
+//   |candidate - last| < IdleHysteresisBytes → 保持上周期值
+//   |candidate - last| ≥ IdleHysteresisBytes → 更新
 for each pod:
-  if request_i > 0 AND !RateUnavailable AND Observed_i < request_i:
-    pool += request_i - Observed_i
+  if request_i == 0 OR RateUnavailable OR Observed_i ≥ request_i:
+    continue
+  candidate = request_i - Observed_i
+  if IdleHysteresisBytes == 0 OR LentIdle == nil:
+    pool += candidate
+    continue
+  last = LentIdle[id_i]
+  if last not exists:             // 首周期直接初始化
+    pool += candidate
+    LentIdle[id_i] = candidate
+  else:
+    diff = |candidate - last|
+    if diff ≥ IdleHysteresisBytes:
+      pool += candidate
+      LentIdle[id_i] = candidate
+    else:
+      pool += last                // 阈值内波动, 保持上周期的借出量
 
 pool = max(pool, 0)
 
-──── 数学含义 ────
-borrow_pool = (C - Σlower_i) + Σ max(0, r_i - a_i)
-                                          ^
-                            仅 RateUnavailable=false 的 pod
-
 防止误借: 速率不可用的 pod 的 request 不计入闲置,
           否则正在满速发送但计数回退的 pod 会被误借。
+阈值内保持: 观测噪声不导致 pool 无意义波动, 累积漂移超阈值后单周期追平。
 
 ──── Step 3: 加权目标 ────
 
@@ -490,6 +515,7 @@ return q
 | `AlphaUp` | 100 | 快步长 100% |
 | `SaturatedPct` (β) | 90 | 饱和率阈值 90% |
 | `BacklogThreshN` | 1,000,000 ns (1 ms) | EDT 积压主信号阈值 |
+| `IdleHysteresisPct` | 4 (0~50) | 迟滞百分比 (C×pct/100); 0=关闭 |
 
 文中数字以 MB/s 为单位（1 MB = 1,000,000 bytes），算法内部以 bytes/sec 计算。
 
@@ -941,8 +967,9 @@ target_B 在"独占 pool"与"按 200/1000 加权分 pool"间**大幅跳变**（�
 B 仅在稳态附近微抖 ±25 且被 α 衰减不发散；本场景 A.Observed 跨越 Request，idle 阶跃，
 B 的 target 阶跃跳变，慢步 EMA 对阶跃的抑制远弱于对连续波动的抑制。
 
-**缓解方向（见下节"已知局限与调优建议"）：** 对 Observed/idle 做多周期 EMA 平滑、
-pool 加迟滞、或对跨 request 边界加"连续 N 周期低于 request 才借出"的去抖动。
+**缓解方向（见下节"已知局限与调优建议"）：** per-lender pool 迟滞（默认 4%）已实现
+消除阈值内波动；剩余跨 Request 边界阶跃可考虑"连续 N 周期低于 request 才借出"去抖动，
+或调小 `ConvergeAlphaPct` 压制跟随振荡幅度。
 
 ---
 
@@ -972,13 +999,18 @@ pool 加迟滞、或对跨 request 边界加"连续 N 周期低于 request 才�
 到 datapath。最糟情况是供方在 wanter 集合中进进出出，totalWeight 跳变导致借用方
 target 差数倍。
 
-**缓解方向：**
+**已实现的缓解：**
 
-- **idle 多周期 EMA 平滑**：用 Observed 的多周期指数均值计算 idle，从源头消除单周期
-  抖动。代价：多一个跨周期状态字段、idle 反应慢一拍。
-- **pool 迟滞**：idle 变化不超过某阈值就不更新 pool，小抖动直接忽略。
-- **跨边界去抖动**：Observed 在 request 附近时，要求"连续 N 周期低于 request 才借出"，
-  专门消除边界反复横跳。
+- **per-lender pool 迟滞**（`IdleHysteresisPct`，默认 4%）：每个 lender 独立维护
+  `lastLentIdle`，当前周期 candidate idle 与上周期值比较，差值不超过 `C × pct / 100`
+  时保持上周期值不变。消除观测噪声导致的 pool 无意义波动。`IdleHysteresisPct=0` 关闭。
+  对应实现：[controller_alloc.go:153-184](/pkg/datapath/linux/bandwidth/controller_alloc.go#L153)。
+
+**剩余未缓解：**
+
+- **供方在 wanter 集合中进出的 totalWeight 跳变**：迟滞无法拦截跨 Request 边界的
+  阶跃，因为 pod 进入/退出 wanter 集合本身改变 totalWeight，与 idle 值连续性无关。
+  此为已知非目标（non-goal），如需缓解可考虑"连续 N 周期低于 request 才借出"去抖动。
 - **不改代码的现场调参**：调小 `ConvergeAlphaPct`（如 25）可把跟随振荡幅度再压一半，
   代价是整体收敛变慢；对阶跃型振荡效果有限，治标不治本。
 
@@ -1016,9 +1048,10 @@ target 差数倍。
 | `BacklogThresholdNS` | 1ms | 主信号更难触发，借用方更难借到 | 更易触发，借用方更激进 | 抗抖动 ↔ 需求灵敏度 |
 | `BandwidthControlPeriodMS` | 200 | 控制更迟钝、开销更小 | 控制更精细、dump 开销更大 | 响应粒度 ↔ 开销 |
 
-> 注：以上局限与调优方向均基于当前实现（[controller_alloc.go](pkg/datapath/linux/bandwidth/controller_alloc.go)）
-> 的稳态分析，未引入新的平滑/迟滞机制。若现场观测到振荡超出可接受范围，优先按
-> 局限 1 的"跨边界去抖动"或"idle EMA 平滑"方向增强，二者需新增跨周期状态。
+> 注：以上局限与调优方向均基于当前实现（[controller_alloc.go](pkg/datapath/linux/bandwidth/controller_alloc.go)）。
+> per-lender pool 迟滞（`IdleHysteresisPct`，默认 4%）已用于消除阈值内噪声。
+> 若现场观测到振荡超出可接受范围，优先按局限 1 的"跨边界去抖动"方向增强（需新增
+> "连续 N 周期"跨周期计数状态）。
 
 ## 控制面↔数据面交互
 
