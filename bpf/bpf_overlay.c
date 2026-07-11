@@ -841,13 +841,18 @@ int cil_to_overlay(struct __ctx_buff *ctx)
 	 * (in queue_mapping) is overridden on tunnel xmit. Hence set the
 	 * timestamp already here. The tunnel dev has noqueue qdisc, so as
 	 * tradeoff it's close enough.
+	 *
+	 * If the LXC-side edt_sched_departure already set tstamp on this
+	 * packet, skip to avoid double-pacing.
 	 */
-	ret = edt_sched_departure(ctx, proto);
-	/* No send_drop_notify_error() here given we're rate-limiting. */
-	if (ret == CTX_ACT_DROP) {
-		update_metrics(ctx_full_len(ctx), METRIC_EGRESS,
-			       -DROP_EDT_HORIZON);
-		return CTX_ACT_DROP;
+	if (!ctx->tstamp || ctx->tstamp <= ktime_get_ns()) {
+		ret = edt_sched_departure(ctx, proto);
+		/* No send_drop_notify_error() here given we're rate-limiting. */
+		if (ret == CTX_ACT_DROP) {
+			update_metrics(ctx_full_len(ctx), METRIC_EGRESS,
+				       -DROP_EDT_HORIZON);
+			return CTX_ACT_DROP;
+		}
 	}
 #endif
 

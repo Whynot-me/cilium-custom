@@ -36,6 +36,10 @@ const (
 	// IdleHysteresisPctFlag 是每个出借者闲置迟滞带宽百分比。
 	// 控制借出闲置 request 时保留多少空闲容量给出借者（0=关闭，0-50）。
 	IdleHysteresisPctFlag = "bandwidth-idle-hysteresis-percent"
+
+	// NodeCapacityBytesFlag 是手工覆盖节点可分配 egress 带宽 C 的配置项
+	// （bytes/sec）。0 表示自动探测设备链路速率，>0 时跳过探测直接使用该值。
+	NodeCapacityBytesFlag = "bandwidth-node-capacity-bytes"
 )
 
 type BandwidthConfig struct {
@@ -56,32 +60,37 @@ type BandwidthConfig struct {
 	BandwidthControlPeriodMS int
 
 	// BestEffortFloorPct 是预留给 best-effort pod 的节点带宽百分比（0–100）。
-	BestEffortFloorPct int
+	BestEffortFloorPct int `mapstructure:"bandwidth-best-effort-floor-percent"`
 
 	// ConvergeAlphaPct 是慢步长 EMA 系数（百分比，1–100），用于争用/再平衡时
 	// 平滑调整 eff_bps。
-	ConvergeAlphaPct int
+	ConvergeAlphaPct int `mapstructure:"bandwidth-converge-alpha-percent"`
 
 	// ConvergeAlphaUpPct 是快升步长 EMA 系数（百分比，1–100），用于节点有真实
 	// 空余（冷启动）时快速拉升 eff_bps。
-	ConvergeAlphaUpPct int
+	ConvergeAlphaUpPct int `mapstructure:"bandwidth-converge-alpha-up-percent"`
 
 	// ReclaimCycles 是保 request 收回的周期上界（>=1）。
-	ReclaimCycles int
+	ReclaimCycles int `mapstructure:"bandwidth-reclaim-cycles"`
 
 	// SaturatedPct 是饱和率阈值 β（百分比，1–100）：observed >= β%·eff 视为
 	// 饱和（需求判定的辅助信号）。
-	SaturatedPct int
+	SaturatedPct int `mapstructure:"bandwidth-saturated-percent"`
 
 	// BacklogThresholdNS 是需求判定主信号阈值（纳秒，>=0）：采样时某 pod 的
-	// t_last-now 超过该值视为想要更多带宽。默认 1ms，过滤单包级抖动又远小于
-	// 控制周期。
-	BacklogThresholdNS int
+	// t_last-now 超过该值视为想要更多带宽。默认 200ms，过滤 TCP cwnd 突发
+	// （典型 64 包 × 1500B ÷ 5Mbps ≈ 150ms），同时仍小于 FQ horizon（2s）
+	// 保留对真拥塞的响应。
+	BacklogThresholdNS int `mapstructure:"bandwidth-backlog-threshold-ns"`
 
 	// IdleHysteresisPct 是每个出借者闲置迟滞带宽百分比（0=关闭，0-50）。
 	// 控制从 request pod 借出闲置 request 时保留多少空闲带宽给出借者，
 	// 降低出借者从闲置恢复时被反压的概率。
-	IdleHysteresisPct int
+	IdleHysteresisPct int `mapstructure:"bandwidth-idle-hysteresis-percent"`
+
+	// NodeCapacityBytes 是手工覆盖的节点可分配 egress 带宽（bytes/sec）。
+	// 0 表示自动探测；>0 时跳过探测直接使用此值。
+	NodeCapacityBytes uint64 `mapstructure:"bandwidth-node-capacity-bytes"`
 }
 
 func (def BandwidthConfig) Flags(flags *pflag.FlagSet) {
@@ -97,6 +106,7 @@ func (def BandwidthConfig) Flags(flags *pflag.FlagSet) {
 	flags.Int(SaturatedPctFlag, def.SaturatedPct, "Saturation threshold percent (1-100): observed >= pct*eff_bps counts as wanting more")
 	flags.Int(BacklogThresholdNSFlag, def.BacklogThresholdNS, "EDT backlog threshold in ns above which a pod is deemed to want more bandwidth")
 	flags.Int(IdleHysteresisPctFlag, def.IdleHysteresisPct, "Percent of node bandwidth for per-lender idle hysteresis (0=off, 0-50)")
+	flags.Uint64(NodeCapacityBytesFlag, def.NodeCapacityBytes, "Manual override of node egress bandwidth capacity C in bytes/sec (0=auto-detect)")
 }
 
 // Validate 校验 request 特性相关配置项的取值范围。仅在 EnableBandwidthRequest
@@ -149,6 +159,7 @@ var DefaultBandwidthConfig = BandwidthConfig{
 	SaturatedPct:             90,
 	BacklogThresholdNS:       1000000, // 1ms：过滤单包级抖动，又远小于控制周期
 	IdleHysteresisPct:        4,
+	NodeCapacityBytes:        0, // 0 = 自动探测
 }
 
 type BandwidthManager interface {

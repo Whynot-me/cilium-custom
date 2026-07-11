@@ -1529,6 +1529,14 @@ int cil_from_container(struct __ctx_buff *ctx)
 #ifdef ENABLE_IPV6
 	case bpf_htons(ETH_P_IPV6):
 		edt_set_aggregate(ctx, LXC_ID);
+#if defined(ENABLE_BANDWIDTH_MANAGER)
+		ret = edt_sched_departure(ctx, proto);
+		if (ret == CTX_ACT_DROP) {
+			update_metrics(ctx_full_len(ctx), METRIC_EGRESS,
+				       -DROP_EDT_HORIZON);
+			return ret;
+		}
+#endif
 		ret = tail_call_internal(ctx, CILIUM_CALL_IPV6_FROM_LXC, &ext_err);
 		sec_label = SECLABEL_IPV6;
 		break;
@@ -1536,6 +1544,14 @@ int cil_from_container(struct __ctx_buff *ctx)
 #ifdef ENABLE_IPV4
 	case bpf_htons(ETH_P_IP):
 		edt_set_aggregate(ctx, LXC_ID);
+#if defined(ENABLE_BANDWIDTH_MANAGER)
+		ret = edt_sched_departure(ctx, proto);
+		if (ret == CTX_ACT_DROP) {
+			update_metrics(ctx_full_len(ctx), METRIC_EGRESS,
+				       -DROP_EDT_HORIZON);
+			return ret;
+		}
+#endif
 		ret = tail_call_internal(ctx, CILIUM_CALL_IPV4_FROM_LXC, &ext_err);
 		sec_label = SECLABEL_IPV4;
 		break;

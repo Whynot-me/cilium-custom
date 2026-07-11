@@ -73,14 +73,13 @@ type AllocParams struct {
 }
 
 // wantsMore reports whether a pod is demanding more bandwidth, using EDT
-// backlog as the primary signal and saturation rate as the auxiliary signal.
+// backlog as the primary signal.
+//
+// Observed 辅助信号被禁用：sent_bytes 包含 TCP 重传，TCP 突发 cwnd 会导致
+// observed 远超实际唯一吞吐，误判为"想拿更多带宽"使 eff_bps 涨到 limit。
+// 真实需求应由 BacklogNS（包在 EDT 队列里积压的时长）反映。
 func (p PodState) wantsMore(pr AllocParams) bool {
 	if p.BacklogNS > pr.BacklogThreshN {
-		return true
-	}
-	// Auxiliary: observed rate is at/above SaturatedPct% of the current
-	// ceiling, i.e. the pod is pressing against its eff_bps.
-	if p.CurrentEff > 0 && p.Observed >= p.CurrentEff*pr.SaturatedPct/100 {
 		return true
 	}
 	return false

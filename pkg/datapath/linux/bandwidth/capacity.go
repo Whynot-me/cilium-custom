@@ -17,6 +17,32 @@ import (
 // （虚拟网卡、绑定口或驱动未上报时常见，sysfs 返回 -1 或读取出错）。
 var errLinkSpeedUnavailable = errors.New("link speed unavailable")
 
+// virtualDeviceTypes 是已知的虚拟设备类型集合。这些设备不应作为节点容量
+// 的测量依据（它们的 sysfs speed 可能不反映真实物理链路速率）。
+var virtualDeviceTypes = map[string]struct{}{
+	"veth":        {},
+	"tun":         {},
+	"tap":         {},
+	"bridge":      {},
+	"openvswitch": {},
+	"geneve":      {},
+	"vxlan":       {},
+	"ipoib":       {},
+	"dummy":       {},
+	"wireguard":   {},
+	"can":         {},
+	"macvlan":     {},
+	"macvtap":     {},
+	"batadv":      {},
+	"bonding":     {},
+}
+
+// isVirtualDevice 判断给定的设备类型是否为已知虚拟设备类型。
+func isVirtualDevice(devType string) bool {
+	_, ok := virtualDeviceTypes[devType]
+	return ok
+}
+
 // linkSpeedReader 读取指定网卡的链路速率（Mbps）。抽出为函数类型便于测试注入。
 type linkSpeedReader func(dev string) (int, error)
 

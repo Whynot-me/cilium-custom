@@ -77,3 +77,31 @@ func TestNodeCapacity_PartialReadable(t *testing.T) {
 		t.Fatalf("C = %d, want %d", c, want)
 	}
 }
+
+// 虚拟设备过滤已知的虚拟设备类型。
+func TestIsVirtualDevice_KnownVirtualTypes(t *testing.T) {
+	virtualTypes := []string{
+		"veth", "tun", "tap",
+		"bridge", "openvswitch",
+		"geneve", "vxlan",
+		"ipoib", "dummy", "wireguard",
+		"can", "macvlan", "macvtap", "batadv", "bonding",
+	}
+	for _, tt := range virtualTypes {
+		if !isVirtualDevice(tt) {
+			t.Errorf("isVirtualDevice(%q) = false, want true", tt)
+		}
+	}
+}
+
+// 物理设备类型（空字符串或未知类型）不被标记为虚拟设备。
+func TestIsVirtualDevice_PhysicalTypes(t *testing.T) {
+	physicalTypes := []string{
+		"", "ethernet", "wlan", "eth",
+	}
+	for _, tt := range physicalTypes {
+		if isVirtualDevice(tt) {
+			t.Errorf("isVirtualDevice(%q) = true, want false", tt)
+		}
+	}
+}

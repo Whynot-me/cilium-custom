@@ -23,11 +23,10 @@ import (
 	"github.com/cilium/cilium/pkg/time"
 )
 
-// monotonicNowNS 返回 CLOCK_MONOTONIC 域的当前时间（纳秒）。必须与数据面
-// edt_sched_departure 使用的 ktime_get_ns（同为 monotonic-since-boot）同域，
-// 这样控制器算出的 backlog = t_last - now 才有意义。绝不能用
-// time.Now().UnixNano()（CLOCK_REALTIME），否则 backlog 恒为 0、需求主信号失效。
-func monotonicNowNS() uint64 {
+// nowNS 返回 CLOCK_MONOTONIC 域的当前时间（纳秒）。必须与数据面
+// edt_sched_departure 使用的 ktime_get_ns（同样是 monotonic-since-boot）同域，
+// 这样控制器算出的 backlog = t_last - now 才有意义。
+func nowNS() uint64 {
 	var ts unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts); err != nil {
 		return 0
@@ -93,23 +92,31 @@ func registerController(p controllerParams) error {
 // 表的 request/limit、跑算法、把 eff_bps 写回 Edt 表。
 func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 	// 1. 探测节点可分配带宽 C。失败则本周期跳过（保持纯 limit 行为）。
-	devs := c.selectedDeviceNames()
-	capacity, err := computeNodeCapacity(devs, c.p.Config.NodeBandwidthFraction, c.read)
-	if err != nil {
-		c.p.Metrics.ProbeFailures.Inc()
-		// 日志退避：连续失败不刷屏，仅首次失败记录一次（metric 持续计数）。
-		if warn, _ := probeLogDecision(c.probeOK, false); warn {
-			c.p.Log.Warn("无法探测节点链路速率，本周期跳过动态带宽分配，保持纯 limit 行为",
-				logfields.Error, err)
+	var capacity uint64
+	if v := c.p.Config.NodeCapacityBytes; v > 0 {
+		// 手工覆盖：跳过设备探测，直接使用配置值。
+		capacity = v
+		c.p.Metrics.NodeCapacity.Set(float64(capacity))
+	} else {
+		devs := c.selectedDeviceNames()
+		var err error
+		capacity, err = computeNodeCapacity(devs, c.p.Config.NodeBandwidthFraction, c.read)
+		if err != nil {
+			c.p.Metrics.ProbeFailures.Inc()
+			// 日志退避：连续失败不刷屏，仅首次失败记录一次（metric 持续计数）。
+			if warn, _ := probeLogDecision(c.probeOK, false); warn {
+				c.p.Log.Warn("无法探测节点链路速率，本周期跳过动态带宽分配，保持纯 limit 行为",
+					logfields.Error, err)
+			}
+			c.probeOK = false
+			return nil
 		}
-		c.probeOK = false
-		return nil
+		if _, recovered := probeLogDecision(c.probeOK, true); recovered {
+			c.p.Log.Info("节点链路速率探测已恢复，继续动态带宽分配")
+		}
+		c.probeOK = true
+		c.p.Metrics.NodeCapacity.Set(float64(capacity))
 	}
-	if _, recovered := probeLogDecision(c.probeOK, true); recovered {
-		c.p.Log.Info("节点链路速率探测已恢复，继续动态带宽分配")
-	}
-	c.probeOK = true
-	c.p.Metrics.NodeCapacity.Set(float64(capacity))
 
 	// 2. 从 cilium_throttle map 读取每个 entry 的观测值（sent_bytes/t_last/
 	//    eff_bps）。键是 EdtId(endpoint aggregate id)。
@@ -118,7 +125,7 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 		tLast     uint64
 		effBps    uint64
 	}
-	now := monotonicNowNS()
+	now := nowNS()
 	observed := make(map[uint16]obs)
 	tm := bwmap.ThrottleMap()
 	if err := tm.DumpWithCallback(func(k bpf.MapKey, v bpf.MapValue) {
@@ -195,12 +202,14 @@ func (c *bandwidthController) reconcileCycle(ctx context.Context) error {
 	return nil
 }
 
-// selectedDeviceNames 返回被选作 egress 出口的设备名列表。
+// selectedDeviceNames 返回被选作 egress 出口的物理设备名列表。
+// 跳过虚拟设备（tun、veth、bridge 等），仅累加物理网卡以确保计算
+// 节点容量时以真实链路速率为依据。
 func (c *bandwidthController) selectedDeviceNames() []string {
 	txn := c.p.DB.ReadTxn()
 	var names []string
 	for d := range c.p.Devices.All(txn) {
-		if d.Selected {
+		if d.Selected && !isVirtualDevice(d.Type) {
 			names = append(names, d.Name)
 		}
 	}
